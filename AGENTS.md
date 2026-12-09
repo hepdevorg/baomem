@@ -25,6 +25,8 @@ server. The hepdevorg organization's AGENTS.md and owner decisions
 - Every OpenBao path baomem does not serve answers `501` through `notImplemented`: list it in
   `unimplemented.go`, add a request to `TestUnimplementedAnswers501`, and mark its README row
   Not implemented. Paths OpenBao itself does not serve keep OpenBao's own errors.
+- A divergence found by probing both servers also gets a probe in `contract/differential_test.go`,
+  which `make contract` runs against both and requires identical statuses and error messages.
 - Every test can go red for a real bug; prove it by breaking the code, and record the mutation in
   the PR.
 - Go blocks in README.md and `skills/` are copied verbatim from `example_test.go` or the contract;

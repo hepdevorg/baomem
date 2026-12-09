@@ -7,6 +7,7 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hepdevorg/baomem"
 )
@@ -202,6 +203,39 @@ func TestUnimplementedAnswers501(t *testing.T) {
 	for _, path := range []string{"sys/leader", "sys/internal/specs/openapi", "sys/unseal"} {
 		if status := call(http.MethodGet, path, "", false); status != http.StatusNotImplemented {
 			t.Errorf("unauthenticated GET %s answered %d, want 501", path, status)
+		}
+	}
+}
+
+// A second Close returns at once: it used to wait for a result the first
+// had already taken, hanging the test's cleanup.
+func TestCloseTwice(t *testing.T) {
+	t.Parallel()
+
+	bao, err := baomem.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan error, 2)
+
+	go func() {
+		closed <- bao.Close()
+
+		closed <- bao.Close()
+	}()
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+
+	for range 2 {
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-timer.C:
+			t.Fatal("Close did not return")
 		}
 	}
 }

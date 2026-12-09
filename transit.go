@@ -18,7 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
@@ -29,14 +29,32 @@ import (
 // transitEngine is one transit secrets engine mount.
 type transitEngine struct {
 	keys *xsync.Map[string, *transitKey]
+	// wrapping is the mount's RSA-4096 import wrapping key, generated on
+	// first use.
+	wrapping atomic.Pointer[rsa.PrivateKey]
 }
 
 func newTransit() *transitEngine { return &transitEngine{keys: xsync.NewMap[string, *transitKey]()} }
 
-// wrappingKey is the RSA-4096 key that imports are wrapped for. OpenBao
-// keeps one per mount; baomem shares one per process, because generating it
-// takes a second.
-var wrappingKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 4096) })
+// wrappingKey answers the mount's import wrapping key, generating it on
+// first use. Two first uses at once may both generate one; the first stored
+// wins and the other is dropped.
+func (e *transitEngine) wrappingKey() (*rsa.PrivateKey, error) {
+	if key := e.wrapping.Load(); key != nil {
+		return key, nil
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		return nil, err
+	}
+
+	if e.wrapping.CompareAndSwap(nil, key) {
+		return key, nil
+	}
+
+	return e.wrapping.Load(), nil
+}
 
 func unsupported(*request) (*reply, *apiError) { return nil, errUnsupportedPath }
 
@@ -60,7 +78,7 @@ func (e *transitEngine) route(r *request) *route {
 	case r.rest == "keys" || r.rest == "keys/":
 		return &route{handle: e.listKeys}
 	case r.rest == "wrapping_key":
-		return &route{handle: e.wrappingKey}
+		return &route{handle: e.publicWrappingKey}
 	case parts[0] == "keys" && len(parts) == 2:
 		return keyed(e.key)
 	case parts[0] == "keys" && len(parts) == 3:
@@ -143,12 +161,12 @@ func (e *transitEngine) listKeys(r *request) (*reply, *apiError) {
 	return &reply{data: map[string]any{"keys": keys}}, nil
 }
 
-func (e *transitEngine) wrappingKey(r *request) (*reply, *apiError) {
+func (e *transitEngine) publicWrappingKey(r *request) (*reply, *apiError) {
 	if r.op != opRead {
 		return nil, errUnsupportedOperation
 	}
 
-	key, err := wrappingKey()
+	key, err := e.wrappingKey()
 	if err != nil {
 		return nil, internalError("%v", err)
 	}
@@ -495,7 +513,7 @@ func (e *transitEngine) importKey(r *request, name string) (*reply, *apiError) {
 			"rotate an existing imported key")
 	}
 
-	material, failure := unwrapImport(r.data, kind)
+	material, failure := e.unwrapImport(r.data, kind)
 	if failure != nil {
 		return nil, failure
 	}
@@ -515,7 +533,7 @@ func (e *transitEngine) importKey(r *request, name string) (*reply, *apiError) {
 
 // unwrapImport opens an import's ciphertext: RSA-OAEP under the wrapping
 // key, then AES key wrap with padding.
-func unwrapImport(data fields, kind keyType) ([]byte, *apiError) {
+func (e *transitEngine) unwrapImport(data fields, kind keyType) ([]byte, *apiError) {
 	encoded, failure := data.text("ciphertext")
 	if failure != nil {
 		return nil, failure
@@ -549,7 +567,7 @@ func unwrapImport(data fields, kind keyType) ([]byte, *apiError) {
 		return nil, internalError("provided ciphertext is too short")
 	}
 
-	key, err := wrappingKey()
+	key, err := e.wrappingKey()
 	if err != nil {
 		return nil, internalError("%v", err)
 	}
