@@ -346,6 +346,10 @@ func (c *core) createToken(r *request) (*reply, *apiError) {
 	}
 
 	parent := r.token
+	if parent.numUses < 0 {
+		return nil, userError("parent token lookup failed: no parent found")
+	}
+
 	if parent.numUses > 0 {
 		return nil, userError("restricted use token cannot generate child tokens")
 	}
@@ -555,18 +559,22 @@ func (c *core) lookupAccessor(r *request) (*reply, *apiError) {
 		return nil, failure
 	}
 
+	if accessor == "" {
+		return nil, userError("%s", multi("missing accessor"))
+	}
+
 	if failure := c.sameNamespace(r, accessor); failure != nil {
 		return nil, failure
 	}
 
 	id, ok := c.accessors.Load(accessor)
 	if !ok {
-		return nil, userError("invalid accessor")
+		return nil, userError("%s", multi("invalid accessor"))
 	}
 
 	t, ok := c.tokens.Load(id)
 	if !ok {
-		return nil, userError("invalid accessor")
+		return nil, userError("%s", multi("invalid accessor"))
 	}
 
 	return &reply{data: t.lookup(r.now, false)}, nil
@@ -644,7 +652,7 @@ func (c *core) revokeToken(r *request) (*reply, *apiError) {
 		}
 
 		if accessor == "" {
-			return nil, userError("missing accessor")
+			return nil, userError("%s", multi("missing accessor"))
 		}
 
 		if failure := c.sameNamespace(r, accessor); failure != nil {
@@ -689,9 +697,10 @@ func (c *core) revokeLogins(ns *namespace, path string) {
 	}
 }
 
-// sameNamespace refuses an accessor of a token outside the request's
+// sameNamespace refuses an accessor of a token in another existing
 // namespace: its suffix names its namespace, and an accessor without one
-// belongs to the root namespace.
+// belongs to the root namespace. A deleted namespace's tokens are revoked, so
+// their accessors are simply unknown.
 func (c *core) sameNamespace(r *request, accessor string) *apiError {
 	refused := internalError("cannot lookup token in different namespace")
 

@@ -271,9 +271,7 @@ func (rl *role) apply(data fields) *apiError {
 
 	if data.has("secret_id_bound_cidrs") {
 		set(func() (e *apiError) {
-			if _, e = data.cidrs("secret_id_bound_cidrs"); e == nil {
-				rl.secretCIDRs, e = data.list("secret_id_bound_cidrs")
-			}
+			rl.secretCIDRs, e = data.blocks("secret_id_bound_cidrs", "")
 
 			return e
 		})
@@ -371,16 +369,16 @@ func (a *approleEngine) secretID(r *request, name string) (*reply, *apiError) {
 
 	var failure *apiError
 
-	if s.cidrs, failure = cidrSubset(r.data, "cidr_list", current.secretCIDRs); failure != nil {
+	if s.cidrs, failure = cidrSubset(r.data, "cidr_list", "", current.secretCIDRs); failure != nil {
 		return nil, failure
 	}
 
 	roleTokenCIDRs := make([]string, len(current.tokenCIDRs))
-	for i, prefix := range hostCIDRs(current.tokenCIDRs) {
-		roleTokenCIDRs[i] = prefix
+	for i, prefix := range current.tokenCIDRs {
+		roleTokenCIDRs[i] = prefix.String()
 	}
 
-	tokenCIDRs, failure := cidrSubset(r.data, "token_bound_cidrs", roleTokenCIDRs)
+	tokenCIDRs, failure := cidrSubset(r.data, "token_bound_cidrs", "token ", roleTokenCIDRs)
 	if failure != nil {
 		return nil, failure
 	}
@@ -638,28 +636,13 @@ func (rl *role) validate() *apiError {
 
 // cidrSubset reads a secret ID's CIDR list from key, which must lie within
 // the role's blocks when the role has any.
-func cidrSubset(data fields, key string, role []string) ([]string, *apiError) {
-	blocks, failure := data.list(key)
-	if failure != nil {
-		return nil, failure
+func cidrSubset(data fields, key, kind string, role []string) ([]string, *apiError) {
+	blocks, failure := data.blocks(key, kind)
+	if failure != nil || len(blocks) == 0 || len(role) == 0 {
+		return blocks, failure
 	}
 
-	if _, failure = data.cidrs(key); failure != nil {
-		return nil, failure
-	}
-
-	if len(blocks) == 0 || len(role) == 0 {
-		return blocks, nil
-	}
-
-	roleBlocks := make([]string, len(role))
-	for i, block := range role {
-		if roleBlocks[i] = block; !strings.Contains(block, "/") {
-			roleBlocks[i] = block + "/32"
-		}
-	}
-
-	within := prefixes(roleBlocks)
+	within := prefixes(role)
 
 	for _, block := range prefixes(blocks) {
 		if !slices.ContainsFunc(
@@ -667,7 +650,7 @@ func cidrSubset(data fields, key string, role []string) ([]string, *apiError) {
 			func(p netip.Prefix) bool { return p.Bits() <= block.Bits() && p.Contains(block.Addr()) },
 		) {
 			return nil, internalError("failed to verify subset relationship between CIDR blocks on the role %q and "+
-				"CIDR blocks on the secret ID %q: %s", roleBlocks, blocks, "%!w(<nil>)")
+				"CIDR blocks on the secret ID %q: %s", role, blocks, "%!w(<nil>)")
 		}
 	}
 

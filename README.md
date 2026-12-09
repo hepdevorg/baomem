@@ -114,8 +114,8 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Audit | Enable and disable devices, `sys/audit-hash` | Not implemented → 501 | OpenBao itself only enables devices from its configuration |
 | Namespaces | Create (idempotent), read, list, nested, `custom_metadata`; name rules (reserved names, spaces, wildcards); never over a mount, and no mount over one | Supported | `namespaces.go`: "namespaces nest and resolve from the header and the path", "namespace names are checked and never shadow a path" |
 | Namespaces | Resolution from `X-Vault-Namespace` (with or without slashes) and leading path segments; unknown namespace 404 | Supported | Same case |
-| Namespaces | Namespace-scoped tokens (`.<id>` suffix), policies, mounts and accessors; a token acts in its namespace and below only | Supported | `namespaces.go`: "a token acts in its namespace and below, never above"; `tokens.go`: "accessors are confined to their namespace" |
-| Namespaces | Delete | Partial | Refusal with children: `namespaces.go`: "a namespace with children is not deleted". Deletion itself is immediate (OpenBao answers `in-progress` and finishes asynchronously); no contract case |
+| Namespaces | Namespace-scoped tokens (`.<id>` suffix), policies, mounts and accessors; a token acts in its namespace and below only | Supported | `namespaces.go`: "a token acts in its namespace and below, never above"; `tokens.go`: "accessors are confined to their namespace"; `differential_test.go`: "lookup-accessor of a deleted namespace's token" |
+| Namespaces | Delete | Partial | Refusal with children: `namespaces.go`: "a namespace with children is not deleted". Deletion itself is immediate (OpenBao answers `in-progress` and finishes asynchronously) and revokes the namespace's tokens: `differential_test.go`: "lookup-accessor of a deleted namespace's token" |
 | Namespaces | API lock and unlock, namespace seal, unseal, seal status, delete-sealed | Not implemented → 501 | |
 | Policies | ACL policies: write, read, list, delete; `root` and `default` protected | Supported | `policies.go`: "policies are written, read, listed and deleted" |
 | Policies | HCL parsing and its error messages | Supported | `policies.go`: "malformed policies are refused" (same HCL fork as OpenBao) |
@@ -144,7 +144,7 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Tokens | `revoke` of another token | Partial | No contract case |
 | Tokens | TTL expiry | Supported | `tokens.go`: "a token expires at the end of its TTL" |
 | Tokens | Periodic tokens, explicit max TTL, capping warning | Supported | `tokens.go`: "a periodic token renews up to its explicit max TTL" |
-| Tokens | Use counts, a denied request spending a use | Supported | `tokens.go`: "a token with uses is revoked by its last use, a denied use included" |
+| Tokens | Use counts, a denied request spending a use; a token on its last use creates no tokens | Supported | `tokens.go`: "a token with uses is revoked by its last use, a denied use included"; `differential_test.go`: "child of a token on its last use", "orphan of a token on its last use" |
 | Tokens | Bound CIDRs: from the AppRole role, replaced by the secret ID's, inherited by children | Supported | `approle.go`: "CIDR bindings refuse other addresses", "a secret ID's CIDRs lie within the role's and replace them"; `tokens.go`: "a child token inherits its parent's bound CIDRs, entity and default policy" |
 | Tokens | Missing, unknown or expired token: 403 `permission denied` | Supported | `system.go`: "unknown routes"; `tokens.go`: "a token expires at the end of its TTL" |
 | Tokens | `Authorization: Bearer` instead of `X-Vault-Token` | Partial | No contract case |
@@ -154,9 +154,9 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | AppRole | `role-id` read | Supported | `approle.go`: "a role is configured as hepa's configure script does" |
 | AppRole | Custom `role_id`, `bind_secret_id=false`, `local_secret_ids` | Partial | No contract case; `local_secret_ids` is stored only |
 | AppRole | Secret IDs: `num_uses`, `ttl` and the role's defaults | Supported | `approle.go`: "a secret ID logs in until its uses run out", "a secret ID expires at the end of its TTL" |
-| AppRole | Secret IDs: `cidr_list` and `token_bound_cidrs` within the role's, refusals by use count | Supported | `approle.go`: "CIDR bindings refuse other addresses", "a secret ID's CIDRs lie within the role's and replace them", "a login refused by a counted secret ID's CIDRs leaves its uses" |
+| AppRole | Secret IDs: `cidr_list` and `token_bound_cidrs` within the role's, CIDR blocks with a prefix length only, refusals by use count | Supported | `approle.go`: "CIDR bindings refuse other addresses", "a secret ID's CIDRs lie within the role's and replace them", "a login refused by a counted secret ID's CIDRs leaves its uses" |
 | AppRole | Setting validation (negative counts and uses, `token_ttl` over `token_max_ttl`, secret IDs of roles that bind none, unknown roles); renewal ends with the role | Supported | `approle.go`: "AppRole refuses invalid settings", "an AppRole token stops renewing once its role is deleted" |
-| AppRole | Secret IDs: `metadata`, `token_bound_cidrs` | Partial | No contract case |
+| AppRole | Secret IDs: `metadata` | Partial | No contract case |
 | AppRole | Secret ID list, accessor lookup and destroy | Supported | `approle.go`: "a secret ID is revoked by its accessor" |
 | AppRole | Secret ID lookup and destroy by secret ID | Partial | No contract case |
 | AppRole | Login: token shape, policies, period, explicit max TTL, stable entity ID, display name, error answers | Supported | `approle.go`: "a secret ID logs in until its uses run out", "logins with wrong or missing credentials" |

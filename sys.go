@@ -444,6 +444,7 @@ func (c *core) namespace(r *request) (*reply, *apiError) {
 		}
 
 		c.namespaces.Delete(path)
+		c.revokeLogins(ns, "")
 
 		if failure := r.ns.change(func(t *routeTable) *apiError {
 			delete(t.children, strings.TrimPrefix(path, r.ns.path))

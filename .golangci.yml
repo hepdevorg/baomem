@@ -51,6 +51,8 @@ linters:
       forbid:
         - pattern: ^sync\.(Mutex|RWMutex|Map)$
           msg: mutexes and sync.Map are prohibited; use xsync/v4 concurrent structures or sync/atomic
+        - pattern: ^sync\.(Once|OnceFunc|OnceValue|OnceValues)(\[.*\])?$
+          msg: sync.Once and its helpers wait on a mutex; use sync/atomic (atomic.Pointer with compare-and-swap)
         - pattern: ^xsync\..*Mutex.*$
           pkg: ^github.com/puzpuzpuz/xsync/v4$
           msg: mutexes are prohibited, including xsync mutexes; use concurrent structures or sync/atomic
