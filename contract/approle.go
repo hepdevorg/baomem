@@ -150,5 +150,70 @@ func approleCases() []testCase {
 			e.admin.call(http.MethodDelete, "auth/approle/role/worker", nil).status(t, http.StatusNoContent)
 			e.login(roleID, secretID).fails(t, http.StatusBadRequest, "invalid role or secret ID")
 		}},
+
+		{"a secret ID's CIDRs lie within the role's and replace them", func(t *testing.T, e *env) {
+			e.role("bound", map[string]any{
+				"token_policies": "default", "secret_id_bound_cidrs": "10.0.0.0/8", "token_bound_cidrs": "10.0.0.0/8",
+			})
+
+			path := "auth/approle/role/bound/secret-id"
+			e.admin.call(http.MethodPost, path, map[string]any{"cidr_list": "127.0.0.1/32"}).
+				fails(t, http.StatusInternalServerError, multi(`failed to verify subset relationship between CIDR blocks `+
+					`on the role ["10.0.0.0/8"] and CIDR blocks on the secret ID ["127.0.0.1/32"]: %!w(<nil>)`))
+			e.admin.call(http.MethodPost, path, map[string]any{"token_bound_cidrs": "127.0.0.1/32"}).
+				fails(t, http.StatusInternalServerError, multi(`failed to verify subset relationship between CIDR blocks `+
+					`on the role ["10.0.0.0/8"] and CIDR blocks on the secret ID ["127.0.0.1/32"]: %!w(<nil>)`))
+
+			roleID := e.role("wide", map[string]any{"token_policies": "default", "token_bound_cidrs": "127.0.0.0/8"})
+			login := e.login(roleID, e.secretID("wide", map[string]any{"token_bound_cidrs": "127.0.0.1/32"})).ok(t)
+			e.admin.call(http.MethodPost, "auth/token/lookup",
+				map[string]any{"token": login.text(t, "auth", "client_token")}).ok(t).
+				equal(t, []string{"127.0.0.1"}, "data", "bound_cidrs")
+		}},
+		{"a login refused by a counted secret ID's CIDRs leaves its uses", func(t *testing.T, e *env) {
+			roleID := e.role("worker", map[string]any{"token_policies": "default"})
+			issued := e.admin.call(http.MethodPost, "auth/approle/role/worker/secret-id",
+				map[string]any{"num_uses": 2, "cidr_list": "10.0.0.0/8"}).ok(t)
+			e.login(roleID, issued.text(t, "data", "secret_id")).fails(t, http.StatusBadRequest,
+				`source address "127.0.0.1" unauthorized by CIDR restrictions on the secret ID: %!w(<nil>)`)
+			e.admin.call(http.MethodPost, "auth/approle/role/worker/secret-id-accessor/lookup",
+				map[string]any{"secret_id_accessor": issued.text(t, "data", "secret_id_accessor")}).ok(t).
+				equal(t, 2, "data", "secret_id_num_uses")
+		}},
+		{"AppRole refuses invalid settings", func(t *testing.T, e *env) {
+			for _, c := range []struct {
+				body    map[string]any
+				message string
+			}{
+				{map[string]any{"secret_id_num_uses": -1}, "secret_id_num_uses cannot be negative"},
+				{map[string]any{"token_num_uses": -1}, "'token_num_uses' cannot be negative"},
+				{
+					map[string]any{"token_ttl": "2h", "token_max_ttl": "1h"},
+					"'token_ttl' cannot be greater than 'token_max_ttl'",
+				},
+			} {
+				e.admin.call(http.MethodPost, "auth/approle/role/bad", c.body).
+					fails(t, http.StatusBadRequest, c.message)
+			}
+
+			e.role("worker", map[string]any{"token_policies": "default"})
+			e.admin.call(http.MethodPost, "auth/approle/role/worker/secret-id", map[string]any{"num_uses": -1}).
+				fails(t, http.StatusBadRequest, "num_uses cannot be negative")
+			e.role("unbound", map[string]any{
+				"token_policies": "default", "bind_secret_id": false, "secret_id_bound_cidrs": "127.0.0.1/32",
+			})
+			e.admin.call(http.MethodPost, "auth/approle/role/unbound/secret-id", nil).
+				fails(t, http.StatusBadRequest, "bind_secret_id is not set on the role")
+			e.admin.call(http.MethodPost, "auth/approle/role/none/secret-id", nil).
+				fails(t, http.StatusNotFound, `role "none" does not exist`)
+		}},
+		{"an AppRole token stops renewing once its role is deleted", func(t *testing.T, e *env) {
+			roleID := e.role("gone", map[string]any{"token_policies": "default"})
+			token := e.admin.as(e.login(roleID, e.secretID("gone", nil)).ok(t).text(t, "auth", "client_token"))
+			token.call(http.MethodPost, "auth/token/renew-self", nil).ok(t)
+			e.admin.call(http.MethodDelete, "auth/approle/role/gone", nil).status(t, http.StatusNoContent)
+			token.call(http.MethodPost, "auth/token/renew-self", nil).
+				fails(t, http.StatusInternalServerError, multi(`failed to renew entry: role "gone" does not exist during renewal`))
+		}},
 	}
 }

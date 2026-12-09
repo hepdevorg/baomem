@@ -74,6 +74,9 @@ func wrappingCases() []testCase {
 			e.admin.call(http.MethodPost, path, nil, "X-Vault-Wrap-TTL", "bogus").
 				fails(t, http.StatusBadRequest, `error parsing X-Vault-Wrap-TTL header: time: invalid duration "bogus"`)
 
+			e.admin.call(http.MethodPost, path, nil, "X-Vault-Wrap-TTL", "-5").fails(t, http.StatusBadRequest,
+				"error parsing X-Vault-Wrap-TTL header: requested wrap ttl cannot be negative")
+
 			plain := e.admin.call(http.MethodPost, path, nil, "X-Vault-Wrap-TTL", "0").ok(t)
 			plain.text(t, "data", "secret_id")
 			e.admin.call(http.MethodPost, path, nil, "X-Vault-Wrap-TTL", "300").ok(t).equal(t, 300, "wrap_info", "ttl")

@@ -93,5 +93,13 @@ path "sys/mounts/*" { capabilities = ["create", "update"] }
 				t.Fatalf("auth methods %v", keys)
 			}
 		}},
+
+		{"disabling an auth method revokes its tokens", func(t *testing.T, e *env) {
+			roleID := e.role("worker", map[string]any{"token_policies": "default"})
+			token := e.admin.as(e.login(roleID, e.secretID("worker", nil)).ok(t).text(t, "auth", "client_token"))
+			token.call(http.MethodGet, "auth/token/lookup-self", nil).ok(t)
+			e.admin.call(http.MethodDelete, "sys/auth/approle", nil).status(t, http.StatusNoContent)
+			token.call(http.MethodGet, "auth/token/lookup-self", nil).unauthenticated(t)
+		}},
 	}
 }

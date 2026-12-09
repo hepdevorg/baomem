@@ -330,8 +330,12 @@ func (k *transitKey) encryptVersion(requested int) (int, *apiError) {
 		return k.latest, nil
 	case requested > k.latest:
 		return 0, userError("requested version for encryption is higher than the latest key version")
+	case requested < 0:
+		return 0, userError("requested version for encryption is negative")
 	case requested < k.minEncryption:
 		return 0, userError("requested version for encryption is less than the minimum encryption key version")
+	case requested < k.minDecryption:
+		return 0, userError("no such key version")
 	default:
 		return requested, nil
 	}
@@ -372,17 +376,15 @@ func (k *transitKey) encrypt(version int, context, plaintext []byte) (string, *a
 // parseVersioned splits transit's vault:v<version>:<base64> form, checking
 // the version against the key.
 func (k *transitKey) parseVersioned(value string) (int, string, *apiError) {
-	rest, ok := strings.CutPrefix(value, "vault:")
+	rest, ok := strings.CutPrefix(value, "vault:v")
 	if !ok {
 		return 0, "", userError("invalid ciphertext: no prefix")
 	}
 
-	tag, encoded, found := strings.Cut(rest, ":")
+	digits, encoded, found := strings.Cut(rest, ":")
 	if !found {
 		return 0, "", userError("invalid ciphertext: wrong number of fields")
 	}
-
-	digits, _ := strings.CutPrefix(tag, "v")
 
 	version, err := strconv.Atoi(digits)
 	if err != nil {

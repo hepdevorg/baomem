@@ -49,7 +49,9 @@ type rule struct {
 	prefix    bool
 	segments  bool
 	templated bool
-	perms     permissions
+	// expiration ends the rule; zero for never.
+	expiration time.Time
+	perms      permissions
 }
 
 type policy struct {
@@ -213,6 +215,8 @@ func parseRule(nsPath, key string, item *ast.ObjectItem, now time.Time) (rule, b
 		if now.After(expiration) {
 			return r, true, nil
 		}
+
+		r.expiration = expiration
 	}
 
 	path = nsPath + path
@@ -310,14 +314,15 @@ type acl struct {
 	wildcard map[string]*permissions
 }
 
-func newACL(policies []*policy) *acl {
+// newACL merges the rules of policies that have not expired by now.
+func newACL(policies []*policy, now time.Time) *acl {
 	a := &acl{
 		exact: map[string]*permissions{}, prefix: map[string]*permissions{}, wildcard: map[string]*permissions{},
 	}
 
 	for _, p := range policies {
 		for _, r := range p.rules {
-			if r.templated {
+			if r.templated || (!r.expiration.IsZero() && now.After(r.expiration)) {
 				continue
 			}
 
@@ -523,6 +528,18 @@ type check struct {
 	wrapTTL time.Duration
 	sudo    bool
 	ns      *namespace
+}
+
+// sudo reports whether the ACL grants sudo on path, as OpenBao's sudo
+// privilege check does.
+func (a *acl) sudo(path string, ns *namespace) bool {
+	if a.root != nil {
+		return strings.HasPrefix(ns.path, a.root.path)
+	}
+
+	perms := a.lookup(path, opUpdate)
+
+	return perms != nil && perms.capabilities&capSudo != 0
 }
 
 func (a *acl) allows(c check) bool {

@@ -91,5 +91,24 @@ path "transit/sign/k" { capabilities = ["update"] }`)
 			inner.in(e.ns).call(http.MethodPost, "transit/sign/k", input).denied(t)
 			inner.in("").call(http.MethodGet, "auth/token/lookup-self", nil).denied(t)
 		}},
+
+		{"namespace names are checked and never shadow a path", func(t *testing.T, e *env) {
+			for _, c := range []struct{ name, message string }{
+				{"sys", `"sys/" is a reserved path and cannot be used as a namespace name`},
+				{"auth", `"auth/" is a reserved path and cannot be used as a namespace name`},
+				{"cubbyhole", `"cubbyhole/" is a reserved path and cannot be used as a namespace name`},
+				{"identity", `"identity/" is a reserved path and cannot be used as a namespace name`},
+				{"root", `"root/" is a reserved path and cannot be used as a namespace name`},
+				{"a b", `"a b" contains space characters that cannot be used in a namespace name`},
+				{"transit", `failed to insert namespace entry: cannot mount namespace over existing mount "` + e.ns + `/transit/"`},
+			} {
+				e.admin.call(http.MethodPost, "sys/namespaces/"+c.name, nil).fails(t, http.StatusBadRequest, c.message)
+			}
+
+			e.admin.call(http.MethodPost, "sys/namespaces/team", nil).ok(t)
+			e.admin.call(http.MethodPost, "sys/mounts/team", map[string]any{"type": "transit"}).
+				fails(t, http.StatusBadRequest, "path in use at "+e.ns+"/team/auth/token/")
+			e.admin.call(http.MethodGet, "sys/mounts", nil).ok(t)
+		}},
 	}
 }

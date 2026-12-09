@@ -39,7 +39,7 @@ var wrappingACL = func() *acl {
 		panic("baomem: the response-wrapping policy does not parse: " + err.Error())
 	}
 
-	return newACL([]*policy{p})
+	return newACL([]*policy{p}, time.Time{})
 }()
 
 var errNotWrapping = userError("wrapping token is not valid or does not exist")

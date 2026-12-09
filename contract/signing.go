@@ -185,5 +185,20 @@ func signingCases() []testCase {
 			e.admin.call(http.MethodPost, "transit/keys/bad", map[string]any{"type": "nope"}).
 				fails(t, http.StatusBadRequest, "unknown key type nope")
 		}},
+
+		{"signing respects the minimum encryption version", func(t *testing.T, e *env) {
+			e.admin.call(http.MethodPost, "transit/keys/k", map[string]any{"type": "ed25519"}).ok(t)
+			e.admin.call(http.MethodPost, "transit/keys/k/rotate", nil).ok(t)
+			e.admin.call(http.MethodPost, "transit/keys/k/config", map[string]any{"min_encryption_version": 2}).ok(t)
+			e.admin.call(http.MethodPost, "transit/sign/k", map[string]any{"input": encoded("m"), "key_version": 1}).
+				fails(t, http.StatusInternalServerError,
+					multi("requested version for signing is less than the minimum encryption key version"))
+			e.admin.call(http.MethodPost, "transit/sign/k", map[string]any{"input": encoded("m")}).ok(t).
+				equal(t, 2, "data", "key_version")
+
+			e.admin.call(http.MethodPost, "transit/keys/ec", map[string]any{"type": "ecdsa-p256"}).ok(t)
+			e.admin.call(http.MethodPost, "transit/sign/ec", map[string]any{"input": encoded("m"), "marshaling_algorithm": "bogus"}).
+				fails(t, http.StatusBadRequest, `invalid marshaling type "bogus"`)
+		}},
 	}
 }

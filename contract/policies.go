@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 )
 
 func policyCases() []testCase {
@@ -150,6 +151,20 @@ path "transit/encrypt/k" {
 			token.call(http.MethodGet, "auth/token/lookup-self", nil).ok(t)
 			token.call(http.MethodPost, "sys/wrapping/wrap", map[string]any{"a": "b"}, "X-Vault-Wrap-TTL", "60").ok(t)
 			token.call(http.MethodGet, "sys/policies/acl/default", nil).denied(t)
+		}},
+
+		{"a path rule stops at its expiration", func(t *testing.T, e *env) {
+			e.admin.call(http.MethodPost, "transit/keys/k", map[string]any{}).ok(t)
+
+			expiration := time.Now().Add(3 * time.Second).UTC().Format(time.RFC3339)
+			e.policy("brief", `path "transit/keys/k" {
+  capabilities = ["read"]
+  expiration = "`+expiration+`"
+}`)
+			brief := e.token("brief")
+			brief.call(http.MethodGet, "transit/keys/k", nil).ok(t)
+			e.advance(5 * time.Second)
+			brief.call(http.MethodGet, "transit/keys/k", nil).denied(t)
 		}},
 	}
 }

@@ -318,6 +318,10 @@ func (e *transitEngine) configure(r *request, name string) (*reply, *apiError) {
 				return nil, failure
 			}
 
+			if v < 0 {
+				return nil, userError("min decryption version cannot be negative")
+			}
+
 			if v > next.latest {
 				return nil, userError(
 					"cannot set min decryption version of %d, latest key version is %d",
@@ -335,6 +339,10 @@ func (e *transitEngine) configure(r *request, name string) (*reply, *apiError) {
 			v, failure := r.data.integer("min_encryption_version", 0)
 			if failure != nil {
 				return nil, failure
+			}
+
+			if v < 0 {
+				return nil, userError("min encryption version cannot be negative")
 			}
 
 			if v > next.latest {
@@ -791,7 +799,13 @@ func (e *transitEngine) signingRequest(r *request, name, pathHash string) (*sign
 		return nil, failure
 	}
 
-	s.jws = marshaling == "jws"
+	switch strings.ToLower(marshaling) {
+	case "", "asn1":
+	case "jws":
+		s.jws = true
+	default:
+		return nil, userError("invalid marshaling type %q", marshaling)
+	}
 
 	return s, nil
 }
@@ -828,6 +842,8 @@ func (e *transitEngine) sign(r *request, name, pathHash string) (*reply, *apiErr
 		version = s.key.latest
 	case version > s.key.latest:
 		return nil, internalError("requested version for signing is higher than the latest key version")
+	case s.key.minEncryption > 0 && version < s.key.minEncryption:
+		return nil, internalError("requested version for signing is less than the minimum encryption key version")
 	case version < s.key.minDecryption:
 		return nil, internalError("no such key version")
 	}
@@ -982,7 +998,7 @@ func (e *transitEngine) export(r *request, kind, name, versionText string) (*rep
 	case "latest":
 		versions[k.latest] = k.versions[k.latest]
 	default:
-		n, err := strconv.Atoi(versionText)
+		n, err := strconv.Atoi(strings.TrimPrefix(versionText, "v"))
 		v, ok := k.versions[n]
 
 		if err != nil || !ok || n < k.minDecryption {
@@ -1028,6 +1044,6 @@ func exported(kind string, v *keyVersion) (string, *apiError) {
 			return "", internalError("%v", err)
 		}
 
-		return encode("EC PRIVATE KEY", der), nil
+		return strings.TrimSpace(encode("EC PRIVATE KEY", der)), nil
 	}
 }

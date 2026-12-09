@@ -6,8 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/puzpuzpuz/xsync/v4"
+	"unicode"
 )
 
 //go:embed defaultpolicy.hcl
@@ -138,11 +137,9 @@ func (c *core) listMounts(r *request) (*reply, *apiError) {
 				mountConfig(""))
 		}
 
-		r.ns.secrets.Range(func(path string, m *mount) bool {
+		for path, m := range r.ns.routes().secrets {
 			data[path] = mountEntry(m.kind, m.accessor, m.uuid, m.description, false, false, mountConfig(""))
-
-			return true
-		})
+		}
 	} else {
 		tokenType := "default-service"
 		if r.ns != c.root {
@@ -152,12 +149,10 @@ func (c *core) listMounts(r *request) (*reply, *apiError) {
 		data["token/"] = mountEntry(prefix+"token", r.ns.builtin["token/"], r.ns.uuid, "token based credentials",
 			false, true, mountConfig(tokenType))
 
-		r.ns.auths.Range(func(path string, m *mount) bool {
+		for path, m := range r.ns.routes().auths {
 			data[path] = mountEntry(m.kind, m.accessor, m.uuid, m.description, false, false,
 				mountConfig("default-service"))
-
-			return true
-		})
+		}
 	}
 
 	return &reply{data: data, top: data}, nil
@@ -170,9 +165,11 @@ func (c *core) mountSecrets(r *request) (*reply, *apiError) {
 
 	switch r.op {
 	case opDelete:
-		r.ns.secrets.Delete(path)
+		return &reply{}, r.ns.change(func(t *routeTable) *apiError {
+			delete(t.secrets, path)
 
-		return &reply{}, nil
+			return nil
+		})
 	case opUpdate, opCreate:
 	default:
 		return nil, errUnsupportedOperation
@@ -209,11 +206,19 @@ func (c *core) mountSecrets(r *request) (*reply, *apiError) {
 		transit: newTransit(),
 	}
 
-	if failure := claim(r.ns.secrets, m); failure != nil {
-		return nil, failure
-	}
+	return &reply{}, r.ns.change(func(t *routeTable) *apiError {
+		if existing, ok := overlaps(t.secrets, path); ok {
+			return userError("path is already in use at %s", existing)
+		}
 
-	return &reply{}, nil
+		if conflict, ok := childConflict(r.ns, t, path); ok {
+			return userError("path in use at %s", conflict)
+		}
+
+		t.secrets[path] = m
+
+		return nil
+	})
 }
 
 func (c *core) mountAuth(r *request) (*reply, *apiError) {
@@ -221,9 +226,19 @@ func (c *core) mountAuth(r *request) (*reply, *apiError) {
 
 	switch r.op {
 	case opDelete:
-		r.ns.auths.Delete(path)
+		var removed *mount
 
-		return &reply{}, nil
+		failure := r.ns.change(func(t *routeTable) *apiError {
+			removed = t.auths[path]
+			delete(t.auths, path)
+
+			return nil
+		})
+		if removed != nil {
+			c.revokeLogins(r.ns, "auth/"+path)
+		}
+
+		return &reply{}, failure
 	case opUpdate, opCreate:
 	default:
 		return nil, errUnsupportedOperation
@@ -254,33 +269,15 @@ func (c *core) mountAuth(r *request) (*reply, *apiError) {
 		description: description, approle: newApprole(),
 	}
 
-	if failure := claim(r.ns.auths, m); failure != nil {
-		return nil, failure
-	}
+	return &reply{}, r.ns.change(func(t *routeTable) *apiError {
+		if existing, ok := overlaps(t.auths, path); ok {
+			return userError("path is already in use at %s", existing)
+		}
 
-	return &reply{}, nil
-}
+		t.auths[path] = m
 
-// claim stores m unless a mount already holds its path, a path under it or
-// a path above it.
-func claim(mounts *xsync.Map[string, *mount], m *mount) *apiError {
-	conflict := false
-
-	mounts.Range(func(path string, _ *mount) bool {
-		conflict = strings.HasPrefix(path, m.path) || strings.HasPrefix(m.path, path)
-
-		return !conflict
+		return nil
 	})
-
-	if conflict {
-		return userError("path is already in use at %s", m.path)
-	}
-
-	if _, loaded := mounts.LoadOrStore(m.path, m); loaded {
-		return userError("path is already in use at %s", m.path)
-	}
-
-	return nil
 }
 
 func (c *core) listPolicies(r *request) (*reply, *apiError) {
@@ -435,21 +432,7 @@ func (c *core) namespace(r *request) (*reply, *apiError) {
 
 		return &reply{data: namespaceData(ns)}, nil
 	case opUpdate, opCreate:
-		parent := path[:strings.LastIndex(strings.TrimSuffix(path, "/"), "/")+1]
-		if _, ok := c.namespaces.Load(parent); !ok {
-			return nil, userError("parent namespace does not exist")
-		}
-
-		metadata, failure := r.data.metadata("custom_metadata")
-		if failure != nil {
-			return nil, failure
-		}
-
-		ns, _ := c.namespaces.LoadOrCompute(path, func() (*namespace, bool) {
-			return newNamespace(randomString(6), path, metadata, r.now), false
-		})
-
-		return &reply{data: namespaceData(ns)}, nil
+		return c.createNamespace(r, strings.TrimPrefix(r.rest, "namespaces/"))
 	case opDelete:
 		ns, ok := c.namespaces.Load(path)
 		if !ok {
@@ -462,8 +445,87 @@ func (c *core) namespace(r *request) (*reply, *apiError) {
 
 		c.namespaces.Delete(path)
 
+		if failure := r.ns.change(func(t *routeTable) *apiError {
+			delete(t.children, strings.TrimPrefix(path, r.ns.path))
+
+			return nil
+		}); failure != nil {
+			return nil, failure
+		}
+
 		return &reply{status: http.StatusOK, data: map[string]any{"status": "in-progress"}}, nil
 	default:
 		return nil, errUnsupportedOperation
 	}
+}
+
+// reservedNamespaces are names no namespace may take.
+var reservedNamespaces = []string{"", ".", "..", "root", "sys", "audit", "auth", "cubbyhole", "identity"}
+
+func validNamespaceName(name string) *apiError {
+	clipped := strings.Trim(name, "/")
+
+	switch {
+	case clipped == "":
+		return userError("namespace name cannot be empty")
+	case strings.Contains(clipped, "/"):
+		return userError("namespace name cannot contain /")
+	case slices.Contains(reservedNamespaces, clipped):
+		return userError("%q is a reserved path and cannot be used as a namespace name", clipped+"/")
+	}
+
+	for _, r := range clipped {
+		switch {
+		case !unicode.IsGraphic(r):
+			return userError("%q contains unicode characters that cannot be used in a namespace name: %q", clipped, r)
+		case unicode.IsSpace(r):
+			return userError("%q contains space characters that cannot be used in a namespace name", clipped)
+		case r == '+' || r == '*':
+			return userError("%q contains wildcard characters that cannot be used in a namespace name: %q", clipped, r)
+		}
+	}
+
+	return nil
+}
+
+// createNamespace creates child name of the request's namespace, or answers
+// it when it exists. The name is claimed in the parent's route table, so it
+// can never shadow a mount and no mount can later shadow it.
+func (c *core) createNamespace(r *request, name string) (*reply, *apiError) {
+	if failure := validNamespaceName(name); failure != nil {
+		return nil, failure
+	}
+
+	child := strings.Trim(name, "/") + "/"
+	path := r.ns.path + child
+
+	if ns, ok := c.namespaces.Load(path); ok {
+		return &reply{data: namespaceData(ns)}, nil
+	}
+
+	metadata, failure := r.data.metadata("custom_metadata")
+	if failure != nil {
+		return nil, failure
+	}
+
+	if failure := r.ns.change(func(t *routeTable) *apiError {
+		for mounted := range t.secrets {
+			if strings.HasPrefix(mounted, child) {
+				return userError("failed to insert namespace entry: cannot mount namespace over existing mount %q",
+					r.ns.path+mounted)
+			}
+		}
+
+		t.children[child] = true
+
+		return nil
+	}); failure != nil {
+		return nil, failure
+	}
+
+	ns, _ := c.namespaces.LoadOrCompute(path, func() (*namespace, bool) {
+		return newNamespace(randomString(6), path, metadata, r.now), false
+	})
+
+	return &reply{data: namespaceData(ns)}, nil
 }

@@ -36,6 +36,7 @@ type token struct {
 	orphan      bool
 	boundCIDRs  []netip.Prefix
 	lastRenewal time.Time
+	login       *roleLogin
 }
 
 func (t *token) isRoot() bool { return slices.Contains(t.policies, "root") }
@@ -149,22 +150,50 @@ type tokenSpec struct {
 	renewable   bool
 	orphan      bool
 	boundCIDRs  []netip.Prefix
+	// id is a custom token ID; empty for a generated one.
+	id string
+	// never issues a token that does not expire (a root token's child).
+	never bool
+	// login is the AppRole role the token logged in with.
+	login *roleLogin
+}
+
+// roleLogin names the AppRole role a token logged in with: renewing the
+// token needs the role to still exist.
+type roleLogin struct {
+	approle *approleEngine
+	role    string
 }
 
 // issue creates and stores a token, and answers it with its lease.
-func (c *core) issue(spec tokenSpec, now time.Time) (*token, []string) {
+func (c *core) issue(spec tokenSpec, now time.Time) (*token, []string, *apiError) {
 	lease, warnings := leaseOf(spec.period, spec.ttl, spec.maxTTL, spec.explicitMax, 0)
+	expire := now.Add(lease)
+
+	if spec.never {
+		lease, expire, warnings = 0, time.Time{}, nil
+	}
+
+	id := spec.id
+	if id == "" {
+		id = "s." + randomString(24) + spec.ns.suffix()
+	}
 
 	t := &token{
-		id: "s." + randomString(24) + spec.ns.suffix(), accessor: randomString(24) + spec.ns.suffix(), ns: spec.ns,
+		id: id, accessor: randomString(24) + spec.ns.suffix(), ns: spec.ns, login: spec.login,
 		parent: spec.parent, policies: spec.policies, path: spec.path, displayName: spec.displayName, meta: spec.meta,
-		entityID: spec.entityID, issued: now, creationTTL: lease, expire: now.Add(lease),
+		entityID: spec.entityID, issued: now, creationTTL: lease, expire: expire,
 		explicitMax: spec.explicitMax, period: spec.period, numUses: spec.numUses, renewable: spec.renewable,
 		orphan: spec.orphan, boundCIDRs: spec.boundCIDRs,
 	}
-	c.store(t)
 
-	return t, warnings
+	if _, loaded := c.tokens.LoadOrStore(t.id, t); loaded {
+		return nil, nil, userError("cannot create a token with a duplicate ID")
+	}
+
+	c.accessors.Store(t.accessor, t.id)
+
+	return t, warnings, nil
 }
 
 // leaseOf is a token's lease: its period, else its TTL, else the system's,
@@ -317,49 +346,39 @@ func (c *core) createToken(r *request) (*reply, *apiError) {
 	}
 
 	parent := r.token
+	if parent.numUses > 0 {
+		return nil, userError("restricted use token cannot generate child tokens")
+	}
+
+	sudo := c.aclOf(parent, r.now).sudo(r.ns.path+r.path, r.ns)
 
 	names, failure := r.data.list("policies")
 	if failure != nil {
 		return nil, failure
 	}
 
-	if !r.data.has("policies") {
-		names = parent.policies
-	}
+	if r.ns != parent.ns {
+		if !sudo {
+			return nil, userError("root or sudo privileges required to directly generate a token in a child namespace")
+		}
 
-	noDefault, failure := r.data.boolean("no_default_policy", false)
-	if failure != nil {
-		return nil, failure
-	}
-
-	policies := sanitizePolicies(names, !noDefault)
-
-	if !parent.isRoot() {
-		for _, name := range policies {
-			if name != "default" && !slices.Contains(parent.policies, name) {
-				return nil, userError("child policies must be subset of parent")
-			}
+		if slices.Contains(names, "root") {
+			return nil, userError("root tokens may not be created from a parent namespace")
 		}
 	}
 
-	kind, failure := r.data.text("type")
-	if failure != nil {
+	spec := tokenSpec{ns: r.ns, parent: parent.id, path: r.path, displayName: "token"}
+
+	if failure := spec.parse(r.data, sudo, r.ns == r.c.root); failure != nil {
 		return nil, failure
 	}
 
-	if kind == "batch" {
-		return nil, notImplemented("batch tokens")
-	}
-
-	spec := tokenSpec{ns: r.ns, parent: parent.id, policies: policies, path: r.path, displayName: "token"}
-
-	name, failure := r.data.text("display_name")
-	if failure != nil {
+	if spec.policies, failure = childPolicies(r.data, names, parent, sudo, r.ns != parent.ns); failure != nil {
 		return nil, failure
 	}
 
-	if name != "" {
-		spec.displayName = "token-" + displayNameUnsafe.ReplaceAllString(name, "-")
+	if slices.Contains(spec.policies, "root") && !parent.isRoot() {
+		return nil, userError("root tokens may not be created without parent token being root")
 	}
 
 	orphan, failure := r.data.boolean("no_parent", false)
@@ -367,42 +386,153 @@ func (c *core) createToken(r *request) (*reply, *apiError) {
 		return nil, failure
 	}
 
+	if orphan && !sudo {
+		return nil, userError("root or sudo privileges required to create orphan token")
+	}
+
 	spec.orphan = orphan || r.rest == "create-orphan"
 	if spec.orphan {
 		spec.parent = ""
+	} else {
+		spec.entityID, spec.boundCIDRs = parent.entityID, parent.boundCIDRs
 	}
 
-	if spec.meta, failure = r.data.metadata("meta"); failure != nil {
+	if failure := spec.lifetime(r.data, sudo); failure != nil {
 		return nil, failure
 	}
 
-	if spec.ttl, failure = r.data.duration("ttl"); failure != nil {
+	if spec.period == 0 && spec.ttl == 0 && spec.explicitMax == 0 && slices.Contains(spec.policies, "root") {
+		if !parent.expire.IsZero() {
+			return nil, userError("expiring root tokens cannot create non-expiring root tokens")
+		}
+
+		spec.never, spec.renewable, spec.boundCIDRs = true, false, nil
+	}
+
+	t, warnings, failure := c.issue(spec, r.now)
+	if failure != nil {
 		return nil, failure
 	}
 
-	if spec.explicitMax, failure = r.data.duration("explicit_max_ttl"); failure != nil {
-		return nil, failure
+	if spec.id != "" {
+		warnings = append(warnings, "Supplying a custom ID for the token uses the weaker SHA1 hashing instead of "+
+			"the more secure SHA2-256 HMAC for token obfuscation. SHA1 hashed tokens on the wire leads to less "+
+			"secure lookups.")
 	}
 
-	if spec.period, failure = r.data.duration("period"); failure != nil {
-		return nil, failure
+	return &reply{auth: t.auth(r.now), warnings: warnings}, nil
+}
+
+// parse reads a token creation's type, uses, metadata, display name and
+// custom ID.
+func (spec *tokenSpec) parse(data fields, sudo, rootNamespace bool) *apiError {
+	kind, failure := data.text("type")
+
+	switch {
+	case failure != nil:
+		return failure
+	case kind == "batch":
+		return notImplemented("batch tokens")
+	case kind != "" && kind != "service":
+		return userError("invalid 'token_type' value")
 	}
 
-	if spec.numUses, failure = r.data.integer("num_uses", 0); failure != nil {
-		return nil, failure
+	if spec.numUses, failure = data.integer("num_uses", 0); failure != nil {
+		return failure
 	}
 
 	if spec.numUses < 0 {
-		return nil, userError("number of uses cannot be negative")
+		return userError("number of uses cannot be negative")
 	}
 
-	if spec.renewable, failure = r.data.boolean("renewable", true); failure != nil {
+	if spec.meta, failure = data.metadata("meta"); failure != nil {
+		return failure
+	}
+
+	name, failure := data.text("display_name")
+	if failure != nil {
+		return failure
+	}
+
+	if name != "" {
+		spec.displayName = strings.TrimSuffix(displayNameUnsafe.ReplaceAllString("token-"+name, "-"), "-")
+	}
+
+	if spec.id, failure = data.text("id"); failure != nil || spec.id == "" {
+		return failure
+	}
+
+	switch {
+	case !sudo:
+		return userError("root or sudo privileges required to specify token id")
+	case !rootNamespace:
+		return userError("token IDs can only be manually specified in the root namespace")
+	default:
+		return nil
+	}
+}
+
+// childPolicies resolves a new token's policies as OpenBao does: across
+// namespaces and for sudo any set, default added unless refused; otherwise
+// a subset of the parent's, with default only when the parent has it.
+func childPolicies(data fields, names []string, parent *token, sudo, otherNamespace bool) ([]string, *apiError) {
+	noDefault, failure := data.boolean("no_default_policy", false)
+	if failure != nil {
 		return nil, failure
 	}
 
-	t, warnings := c.issue(spec, r.now)
+	addDefault := false
 
-	return &reply{auth: t.auth(r.now), warnings: warnings}, nil
+	switch {
+	case otherNamespace:
+		addDefault = !noDefault
+	case len(names) == 0:
+		names = parent.policies
+	case !sudo:
+		for _, name := range sanitizePolicies(names, false) {
+			if !slices.Contains(parent.policies, name) {
+				return nil, userError("child policies must be subset of parent")
+			}
+		}
+
+		addDefault = !noDefault && slices.Contains(parent.policies, "default")
+	default:
+		addDefault = !noDefault
+	}
+
+	policies := sanitizePolicies(names, addDefault)
+	if noDefault {
+		policies = slices.DeleteFunc(policies, func(name string) bool { return name == "default" })
+	}
+
+	return policies, nil
+}
+
+// lifetime reads a token creation's TTL, explicit max TTL, period and
+// renewability.
+func (spec *tokenSpec) lifetime(data fields, sudo bool) *apiError {
+	var failure *apiError
+
+	for _, field := range []struct {
+		key    string
+		target *time.Duration
+	}{{"explicit_max_ttl", &spec.explicitMax}, {"period", &spec.period}, {"ttl", &spec.ttl}} {
+		if *field.target, failure = data.duration(field.key); failure != nil {
+			return failure
+		}
+
+		if *field.target < 0 {
+			return userError("%s must be positive", field.key)
+		}
+	}
+
+	if spec.period > 0 && !sudo {
+		return userError("root or sudo privileges required to create periodic token")
+	}
+
+	spec.renewable, failure = data.boolean("renewable", true)
+
+	return failure
 }
 
 func (c *core) lookupToken(r *request) (*reply, *apiError) {
@@ -422,6 +552,10 @@ func (c *core) lookupToken(r *request) (*reply, *apiError) {
 func (c *core) lookupAccessor(r *request) (*reply, *apiError) {
 	accessor, failure := r.data.text("accessor")
 	if failure != nil {
+		return nil, failure
+	}
+
+	if failure := c.sameNamespace(r, accessor); failure != nil {
 		return nil, failure
 	}
 
@@ -449,6 +583,12 @@ func (c *core) renewToken(r *request) (*reply, *apiError) {
 
 		if target = c.live(id, r.now, r.remote); target == nil {
 			return nil, userError("invalid token")
+		}
+	}
+
+	if login := target.login; login != nil {
+		if _, ok := login.approle.roles.Load(login.role); !ok {
+			return nil, internalError("failed to renew entry: role %q does not exist during renewal", login.role)
 		}
 	}
 
@@ -503,9 +643,20 @@ func (c *core) revokeToken(r *request) (*reply, *apiError) {
 			return nil, failure
 		}
 
-		if id, ok := c.accessors.Load(accessor); ok {
-			c.revoke(id)
+		if accessor == "" {
+			return nil, userError("missing accessor")
 		}
+
+		if failure := c.sameNamespace(r, accessor); failure != nil {
+			return nil, failure
+		}
+
+		id, ok := c.accessors.Load(accessor)
+		if !ok {
+			return &reply{warnings: []string{"No token found with this accessor"}}, nil
+		}
+
+		c.revoke(id)
 
 		return &reply{}, nil
 	}
@@ -518,4 +669,53 @@ func (c *core) revokeToken(r *request) (*reply, *apiError) {
 	c.revoke(id)
 
 	return &reply{}, nil
+}
+
+// revokeLogins revokes the tokens an auth method mounted at path (such as
+// "auth/approle/") issued in ns, as disabling the method does.
+func (c *core) revokeLogins(ns *namespace, path string) {
+	var issued []string
+
+	c.tokens.Range(func(id string, t *token) bool {
+		if t.ns == ns && strings.HasPrefix(t.path, path) {
+			issued = append(issued, id)
+		}
+
+		return true
+	})
+
+	for _, id := range issued {
+		c.revoke(id)
+	}
+}
+
+// sameNamespace refuses an accessor of a token outside the request's
+// namespace: its suffix names its namespace, and an accessor without one
+// belongs to the root namespace.
+func (c *core) sameNamespace(r *request, accessor string) *apiError {
+	refused := internalError("cannot lookup token in different namespace")
+
+	dot := strings.LastIndex(accessor, ".")
+	if dot < 0 {
+		if r.ns != c.root {
+			return refused
+		}
+
+		return nil
+	}
+
+	id := accessor[dot+1:]
+	found := false
+
+	c.namespaces.Range(func(_ string, ns *namespace) bool {
+		found = ns.id == id
+
+		return !found
+	})
+
+	if found && id != r.ns.id {
+		return refused
+	}
+
+	return nil
 }
