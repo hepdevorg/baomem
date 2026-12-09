@@ -111,6 +111,9 @@ own keys.
 | `make contract` | the contract against a real `bao server -dev` 2.7.3 | the pinned release, which `make bao` fetches once and checks against its SHA-256 |
 | `make gate` | `fast`, `race` and `contract`: the merge evidence | |
 
+CI (`.github/workflows/ci.yml`, GitHub-hosted Linux and macOS runners) runs `make gate` on every
+pull request and every push to `main`.
+
 The contract tier starts the `bao` binary as a child process on a loopback port with a clean
 environment; it uses no Docker. Scratch files go under `~/.cache/baomem/tmp` unless `TMPDIR` is
 set.

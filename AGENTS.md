@@ -32,10 +32,13 @@ and owner decisions ([planning](https://github.com/hepdevorg/planning)) apply he
 ## Verification and PRs
 
 - Before every push: `make fast` (under 10 s, no Docker, no network).
-- Before marking a PR ready or merging: `make gate` at the PR head, recorded in the PR with the
-  mutation proof. `make contract` runs a local `bao` process, not a container.
+- Merge evidence: the CI run (`.github/workflows/ci.yml`: `make gate` on Linux and macOS) green
+  at the PR head, plus `make gate` run locally at that head, both linked or recorded in the PR with
+  the mutation proof. `make contract` runs a local `bao` process, not a container.
+- The workflow runs on GitHub-hosted runners with `pull_request` (never `pull_request_target`),
+  read-only permissions and no secrets; actions are pinned by full commit SHA.
 - Work in a worktree (`git -C baomem worktree add ../wt/baomem-<topic> -b <branch> origin/main`),
   open PRs as drafts, write commit messages to a file (`git commit -F`), and merge with
-  `gh pr merge <n> --squash --match-head-commit <sha>`.
+  `gh pr merge <n> --squash --match-head-commit <sha>` once CI is green at `<sha>`.
 - Releases are tags `vX.Y.Z` on `main`, named in the release notes with the OpenBao version they
   match.

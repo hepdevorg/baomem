@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: make gate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Pinned tool versions
+        id: tools
+        run: |
+          printf 'golangci=%s\n' "$(sed -n 's/^GOLANGCI_VERSION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+          printf 'bao=%s\n' "$(sed -n 's/^BAO_VERSION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+      - name: Cache the pinned linter and OpenBao release
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/baomem/golangci-lint-v${{ steps.tools.outputs.golangci }}-*
+            ~/.cache/baomem/bao-v${{ steps.tools.outputs.bao }}-*
+          key: baomem-tools-${{ runner.os }}-${{ runner.arch }}-golangci-${{ steps.tools.outputs.golangci }}-bao-${{ steps.tools.outputs.bao }}
+      - run: make gate
