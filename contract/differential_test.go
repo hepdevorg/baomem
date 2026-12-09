@@ -269,8 +269,84 @@ path "auth/token/revoke-accessor" { capabilities = ["update"] }`
 
 			return e.admin.call(http.MethodGet, "transit/export/signing-key/ec/v1", nil)
 		}},
+		{"child of a token on its last use", func(t *testing.T, e *env) reply {
+			e.policy("creator", creator)
+			parent := createToken(e.admin, map[string]any{"policies": []string{"creator"}, "num_uses": 1}).ok(t)
+
+			return createToken(e.admin.as(parent.text(t, "auth", "client_token")), map[string]any{})
+		}},
+		{"orphan of a token on its last use", func(t *testing.T, e *env) reply {
+			e.policy("creator", `path "auth/token/create-orphan" { capabilities = ["update", "sudo"] }`)
+			parent := createToken(e.admin, map[string]any{"policies": []string{"creator"}, "num_uses": 1}).ok(t)
+
+			return e.admin.as(parent.text(t, "auth", "client_token")).
+				call(http.MethodPost, "auth/token/create-orphan", nil)
+		}},
+		{"role with a bare secret ID CIDR address", func(_ *testing.T, e *env) reply {
+			return e.admin.call(http.MethodPost, "auth/approle/role/bare",
+				map[string]any{"token_policies": "default", "secret_id_bound_cidrs": "10.0.0.5"})
+		}},
+		{"role with a bare token CIDR address", func(_ *testing.T, e *env) reply {
+			return e.admin.call(http.MethodPost, "auth/approle/role/bare",
+				map[string]any{"token_policies": "default", "token_bound_cidrs": "10.0.0.5"})
+		}},
+		{"secret ID with a bare CIDR address", func(_ *testing.T, e *env) reply {
+			e.role("worker", map[string]any{"token_policies": "default"})
+
+			return e.admin.call(
+				http.MethodPost,
+				"auth/approle/role/worker/secret-id",
+				map[string]any{"cidr_list": "127.0.0.1"},
+			)
+		}},
+		{"secret ID with a bare token CIDR address", func(_ *testing.T, e *env) reply {
+			e.role("worker", map[string]any{"token_policies": "default"})
+
+			return e.admin.call(http.MethodPost, "auth/approle/role/worker/secret-id",
+				map[string]any{"token_bound_cidrs": "127.0.0.1"})
+		}},
+		{"secret ID token CIDRs outside a role's bare address", func(_ *testing.T, e *env) reply {
+			e.role("bound", map[string]any{"token_policies": "default", "token_bound_cidrs": "10.0.0.5"})
+
+			return e.admin.call(http.MethodPost, "auth/approle/role/bound/secret-id",
+				map[string]any{"token_bound_cidrs": "127.0.0.1/32"})
+		}},
+		{"lookup-accessor of an unknown accessor", func(_ *testing.T, e *env) reply {
+			return e.root.call(http.MethodPost, "auth/token/lookup-accessor", map[string]any{"accessor": "unknown"})
+		}},
+		{"lookup-accessor without an accessor", func(_ *testing.T, e *env) reply {
+			return e.root.call(http.MethodPost, "auth/token/lookup-accessor", map[string]any{})
+		}},
+		{"revoke-accessor without an accessor", func(_ *testing.T, e *env) reply {
+			return e.root.call(http.MethodPost, "auth/token/revoke-accessor", map[string]any{})
+		}},
+		{"lookup-accessor of a deleted namespace's token", func(t *testing.T, e *env) reply {
+			return e.admin.call(http.MethodPost, "auth/token/lookup-accessor",
+				map[string]any{"accessor": deletedNamespaceAccessor(t, e)})
+		}},
+		{"revoke-accessor of a deleted namespace's token", func(t *testing.T, e *env) reply {
+			return e.admin.call(http.MethodPost, "auth/token/revoke-accessor",
+				map[string]any{"accessor": deletedNamespaceAccessor(t, e)})
+		}},
 		{"unknown route without a token", func(_ *testing.T, e *env) reply {
 			return e.admin.as("").call(http.MethodGet, "nowhere", nil)
 		}},
 	}
+}
+
+// deletedNamespaceAccessor is the accessor of a token whose namespace, a
+// child of the case's, is then deleted.
+func deletedNamespaceAccessor(t *testing.T, e *env) string {
+	t.Helper()
+
+	e.admin.call(http.MethodPost, "sys/namespaces/gone", nil).ok(t)
+	accessor := createToken(e.admin.in(e.ns+"/gone"), map[string]any{}).ok(t).text(t, "auth", "accessor")
+	e.admin.call(http.MethodDelete, "sys/namespaces/gone", nil).ok(t)
+
+	// OpenBao deletes a namespace in the background.
+	for e.admin.call(http.MethodGet, "sys/namespaces/gone", nil).code != http.StatusNotFound {
+		e.advance(50 * time.Millisecond)
+	}
+
+	return accessor
 }

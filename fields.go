@@ -239,6 +239,23 @@ func (f fields) cidrs(key string) ([]netip.Prefix, *apiError) {
 	return out, nil
 }
 
+// blocks reads key's CIDR blocks, which unlike cidrs need a prefix length;
+// kind names them in the error.
+func (f fields) blocks(key, kind string) ([]string, *apiError) {
+	items, failure := f.list(key)
+	if failure != nil {
+		return nil, failure
+	}
+
+	for _, item := range items {
+		if _, err := netip.ParsePrefix(item); err != nil {
+			return nil, internalError("failed to validate %sCIDR blocks: invalid CIDR address: %s", kind, item)
+		}
+	}
+
+	return items, nil
+}
+
 func allowed(prefixes []netip.Prefix, addr netip.Addr) bool {
 	if len(prefixes) == 0 {
 		return true
