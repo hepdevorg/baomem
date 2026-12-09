@@ -28,8 +28,10 @@ BAO_ARCHIVE := openbao_$(BAO_VERSION)_$(OS)_$(ARCH).tar.gz
 BAO_DIR = $(CACHE)/bao-v$(BAO_VERSION)-$(OS)-$(ARCH)
 BAO ?= $(BAO_DIR)/bao
 
-# Test scratch stays out of a shared /tmp; with-test-lock's private TMPDIR wins.
+# Test and build scratch stays out of a shared /tmp; with-test-lock's private
+# TMPDIR wins. Go refuses a TMPDIR that does not exist, so it is made first.
 export TMPDIR := $(if $(TMPDIR),$(TMPDIR),$(CACHE)/tmp)
+$(shell mkdir -p "$(TMPDIR)")
 # A go.work outside the tree never changes the code under test.
 export GOWORK := off
 
@@ -71,13 +73,10 @@ fmt-check: need-golangci-lint
 lint: need-golangci-lint
 	"$(GOLANGCI_LINT)" run --allow-parallel-runners ./...
 test:
-	@mkdir -p "$(TMPDIR)"
 	go test -count=1 ./...
 race:
-	@mkdir -p "$(TMPDIR)"
 	go test -race -count=1 ./...
 fast: fmt-check lint test
 contract: bao
-	@mkdir -p "$(TMPDIR)"
 	BAOMEM_BAO="$(BAO)" go test -tags contract -count=1 ./contract/
 gate: fast race contract
