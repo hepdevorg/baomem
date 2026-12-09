@@ -11,7 +11,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -26,7 +25,9 @@ type Server struct {
 	RootToken string
 
 	core   *core
-	server *httptest.Server
+	server *http.Server
+	// served receives Serve's result once the server stops.
+	served chan error
 }
 
 // Option configures a server.
@@ -58,13 +59,14 @@ func Start(options ...Option) (*Server, error) {
 	}
 
 	c := newCore(s.rootToken)
-	server := &httptest.Server{
-		Listener: listener,
-		Config:   &http.Server{Handler: c, ReadHeaderTimeout: 10 * time.Second},
+	server := &Server{
+		URL: "http://" + listener.Addr().String(), RootToken: s.rootToken, core: c,
+		server: &http.Server{Handler: c, ReadHeaderTimeout: 10 * time.Second}, served: make(chan error, 1),
 	}
-	server.Start()
 
-	return &Server{URL: server.URL, RootToken: s.rootToken, core: c, server: server}, nil
+	go func() { server.served <- server.server.Serve(listener) }()
+
+	return server, nil
 }
 
 // New starts a server for one test and stops it when the test ends.
@@ -76,7 +78,11 @@ func New(t testing.TB, options ...Option) *Server {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(s.Close)
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 
 	return s
 }
@@ -85,8 +91,20 @@ func New(t testing.TB, options ...Option) *Server {
 // wrapping tokens expire as if d had passed.
 func (s *Server) Advance(d time.Duration) { s.core.offset.Add(int64(d)) }
 
-// Close stops the server and drops its state.
-func (s *Server) Close() { s.server.Close() }
+// Close stops the server and drops its state. Unlike httptest's servers it
+// leaves http.DefaultTransport alone, so closing one double never breaks a
+// request another test is making to another.
+func (s *Server) Close() error {
+	if err := s.server.Close(); err != nil {
+		return err
+	}
+
+	if err := <-s.served; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+
+	return nil
+}
 
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
