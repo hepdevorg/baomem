@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,6 +29,7 @@ type Server struct {
 	server *http.Server
 	// served receives Serve's result once the server stops.
 	served chan error
+	closed atomic.Bool
 }
 
 // Option configures a server.
@@ -91,19 +93,28 @@ func New(t testing.TB, options ...Option) *Server {
 // wrapping tokens expire as if d had passed.
 func (s *Server) Advance(d time.Duration) { s.core.offset.Add(int64(d)) }
 
-// Close stops the server and drops its state. Unlike httptest's servers it
-// leaves http.DefaultTransport alone, so closing one double never breaks a
-// request another test is making to another.
+// Close stops the server once its requests in flight finish, and drops its
+// state; later calls do nothing. Unlike httptest's servers it leaves
+// http.DefaultTransport alone, so closing one double never breaks a request
+// another test is making to another.
 func (s *Server) Close() error {
-	if err := s.server.Close(); err != nil {
-		return err
+	if !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	shutdown := s.server.Shutdown(ctx)
+	if shutdown != nil {
+		shutdown = errors.Join(shutdown, s.server.Close())
 	}
 
 	if err := <-s.served; !errors.Is(err, http.ErrServerClosed) {
-		return err
+		return errors.Join(shutdown, err)
 	}
 
-	return nil
+	return shutdown
 }
 
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

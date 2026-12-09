@@ -108,13 +108,13 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Server | TLS listener | Not implemented | Plain HTTP on 127.0.0.1 only |
 | Server | Request errors: unknown mount (404), unknown path in a mount (404), wrong method (405), body that is not JSON (400) | Supported | `system.go`: "unknown routes", "a body that is not JSON is refused" (status only) |
 | Mounts | Enable, list and disable secrets engines (`sys/mounts`) | Supported | `system.go`: "secrets engines mount, list and unmount": transit only, nested paths, path conflicts, unknown and unmountable types |
-| Mounts | Enable, list and disable auth methods (`sys/auth`, sudo) | Supported | `system.go`: "enabling an auth method needs sudo", "secrets engines mount, list and unmount": AppRole only |
+| Mounts | Enable, list and disable auth methods (`sys/auth`, sudo); disabling one revokes its tokens | Supported | `system.go`: "enabling an auth method needs sudo", "secrets engines mount, list and unmount", "disabling an auth method revokes its tokens": AppRole only |
 | Mounts | Tune (`sys/mounts/:path/tune`, `sys/auth/:path/tune`), mount options and lease TTLs | Not implemented → 501 | Mount config always reads as zero TTLs |
 | Audit | List audit devices (`sys/audit`, sudo) | Partial | Lists none; no contract case |
 | Audit | Enable and disable devices, `sys/audit-hash` | Not implemented → 501 | OpenBao itself only enables devices from its configuration |
-| Namespaces | Create (idempotent), read, list, nested, `custom_metadata` | Supported | `namespaces.go`: "namespaces nest and resolve from the header and the path" |
+| Namespaces | Create (idempotent), read, list, nested, `custom_metadata`; name rules (reserved names, spaces, wildcards); never over a mount, and no mount over one | Supported | `namespaces.go`: "namespaces nest and resolve from the header and the path", "namespace names are checked and never shadow a path" |
 | Namespaces | Resolution from `X-Vault-Namespace` (with or without slashes) and leading path segments; unknown namespace 404 | Supported | Same case |
-| Namespaces | Namespace-scoped tokens (`.<id>` suffix), policies and mounts; a token acts in its namespace and below only | Supported | `namespaces.go`: "a token acts in its namespace and below, never above" |
+| Namespaces | Namespace-scoped tokens (`.<id>` suffix), policies, mounts and accessors; a token acts in its namespace and below only | Supported | `namespaces.go`: "a token acts in its namespace and below, never above"; `tokens.go`: "accessors are confined to their namespace" |
 | Namespaces | Delete | Partial | Refusal with children: `namespaces.go`: "a namespace with children is not deleted". Deletion itself is immediate (OpenBao answers `in-progress` and finishes asynchronously); no contract case |
 | Namespaces | API lock and unlock, namespace seal, unseal, seal status, delete-sealed | Not implemented → 501 | |
 | Policies | ACL policies: write, read, list, delete; `root` and `default` protected | Supported | `policies.go`: "policies are written, read, listed and deleted" |
@@ -124,26 +124,28 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Policies | `deny`, and merging of several policies | Supported | `policies.go`: "deny in one policy beats a grant in another", "the most specific path rule decides" |
 | Policies | `create` versus `update` by existence (transit `encrypt`, AppRole roles; transit keys and policies are updates) | Supported | `policies.go`: "create and update are told apart by existence" |
 | Policies | `allowed_parameters`, `denied_parameters` (values, globs, `*`, case-insensitive names) | Supported | `policies.go`: "allowed and denied parameters" |
-| Policies | `required_parameters`, `expiration` | Partial | Implemented as OpenBao does; no contract case |
+| Policies | `expiration`, evaluated at each request | Supported | `policies.go`: "a path rule stops at its expiration" |
+| Policies | `required_parameters` | Partial | Implemented as OpenBao does; no contract case |
 | Policies | `min_wrapping_ttl`, `max_wrapping_ttl` | Supported | `wrapping.go`: "hepa's operator policy issues secret IDs only wrapped" |
 | Policies | `sudo` | Supported | `system.go`: "enabling an auth method needs sudo". baomem requires it on `sys/auth/*` and `sys/audit` only, the sudo paths it serves |
 | Policies | The default policy | Supported | `policies.go`: "the default policy lets a token look itself up and unwrap" |
-| Policies | Identity templating (`{{identity...}}`) | Not implemented | Templated paths never match, as for a token without an entity |
+| Policies | Identity templating (`{{identity...}}`) | Not implemented | baomem never matches a templated path. OpenBao matches it against the token's entity, which AppRole tokens have, so such a rule can grant access in OpenBao that baomem refuses |
 | Policies | Control groups, MFA methods, pagination limits, list/scan response filters | Not implemented | Accepted in policy text, never enforced |
 | Policies | `patch` and `scan` operations | Not implemented | No endpoint baomem serves takes them; HTTP `PATCH` answers 405 |
 | Policies | Detailed policy listing, password policies, the old `sys/policy` API, `sys/capabilities*` | Not implemented → 501 | |
 | Tokens | Create with policies, TTL, `meta`, `display_name`, `num_uses` | Supported | `tokens.go`: "a created token looks itself up and renews" |
-| Tokens | Child policies must be a subset of the parent's; revoking a token revokes its children | Supported | `tokens.go`: "a token revokes itself and its children" |
-| Tokens | Orphans (`create-orphan`, `no_parent`), `renewable=false` | Partial | No contract case |
+| Tokens | Child policies: a subset of the parent's unless the creator has sudo; `default` only as the parent has it; children inherit the parent's entity and bound CIDRs; revoking a token revokes its children | Supported | `tokens.go`: "a token revokes itself and its children", "a child token inherits its parent's bound CIDRs, entity and default policy", "only root or sudo creates orphans, periodic tokens, custom IDs and tokens in child namespaces" |
+| Tokens | Root or sudo only: orphans (`no_parent`), periodic tokens, custom IDs (root namespace only), tokens in a child namespace; no child of a restricted-use token; no root token from a parent namespace; negative lifetimes refused | Supported | `tokens.go`: "only root or sudo creates orphans, periodic tokens, custom IDs and tokens in child namespaces", "negative token lifetimes and uses are refused" |
+| Tokens | `create-orphan`, `renewable=false` | Partial | No contract case |
 | Tokens | `lookup-self`, `lookup`, `lookup-accessor` | Supported | `tokens.go`: "a created token looks itself up and renews", "the root token looks up other tokens by token and accessor" |
 | Tokens | `renew-self` with `increment` | Supported | `tokens.go`: "a created token looks itself up and renews" |
 | Tokens | `renew` of another token | Partial | No contract case |
-| Tokens | `revoke-self`, `revoke-accessor` | Supported | `tokens.go`: "a token revokes itself and its children", "the root token looks up other tokens by token and accessor" |
+| Tokens | `revoke-self`, `revoke-accessor` | Supported | `tokens.go`: "a token revokes itself and its children", "the root token looks up other tokens by token and accessor", "accessors are confined to their namespace" |
 | Tokens | `revoke` of another token | Partial | No contract case |
 | Tokens | TTL expiry | Supported | `tokens.go`: "a token expires at the end of its TTL" |
 | Tokens | Periodic tokens, explicit max TTL, capping warning | Supported | `tokens.go`: "a periodic token renews up to its explicit max TTL" |
 | Tokens | Use counts, a denied request spending a use | Supported | `tokens.go`: "a token with uses is revoked by its last use, a denied use included" |
-| Tokens | Bound CIDRs (from AppRole `token_bound_cidrs`) | Supported | `approle.go`: "CIDR bindings refuse other addresses" |
+| Tokens | Bound CIDRs: from the AppRole role, replaced by the secret ID's, inherited by children | Supported | `approle.go`: "CIDR bindings refuse other addresses", "a secret ID's CIDRs lie within the role's and replace them"; `tokens.go`: "a child token inherits its parent's bound CIDRs, entity and default policy" |
 | Tokens | Missing, unknown or expired token: 403 `permission denied` | Supported | `system.go`: "unknown routes"; `tokens.go`: "a token expires at the end of its TTL" |
 | Tokens | `Authorization: Bearer` instead of `X-Vault-Token` | Partial | No contract case |
 | Tokens | Batch tokens | Not implemented → 501 | `type=batch` on create, `token_type=batch` on a role |
@@ -152,7 +154,8 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | AppRole | `role-id` read | Supported | `approle.go`: "a role is configured as hepa's configure script does" |
 | AppRole | Custom `role_id`, `bind_secret_id=false`, `local_secret_ids` | Partial | No contract case; `local_secret_ids` is stored only |
 | AppRole | Secret IDs: `num_uses`, `ttl` and the role's defaults | Supported | `approle.go`: "a secret ID logs in until its uses run out", "a secret ID expires at the end of its TTL" |
-| AppRole | Secret IDs: `cidr_list` | Supported | `approle.go`: "CIDR bindings refuse other addresses" |
+| AppRole | Secret IDs: `cidr_list` and `token_bound_cidrs` within the role's, refusals by use count | Supported | `approle.go`: "CIDR bindings refuse other addresses", "a secret ID's CIDRs lie within the role's and replace them", "a login refused by a counted secret ID's CIDRs leaves its uses" |
+| AppRole | Setting validation (negative counts and uses, `token_ttl` over `token_max_ttl`, secret IDs of roles that bind none, unknown roles); renewal ends with the role | Supported | `approle.go`: "AppRole refuses invalid settings", "an AppRole token stops renewing once its role is deleted" |
 | AppRole | Secret IDs: `metadata`, `token_bound_cidrs` | Partial | No contract case |
 | AppRole | Secret ID list, accessor lookup and destroy | Supported | `approle.go`: "a secret ID is revoked by its accessor" |
 | AppRole | Secret ID lookup and destroy by secret ID | Partial | No contract case |
@@ -160,7 +163,7 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | AppRole | `secret_id_bound_cidrs`, `token_bound_cidrs` | Supported | `approle.go`: "CIDR bindings refuse other addresses" |
 | AppRole | Per-field role endpoints (`role/:name/policies`, `.../period`, ...), `custom-secret-id`, `tidy/secret-id` | Not implemented → 501 | Write the role itself instead |
 | Response wrapping | `X-Vault-Wrap-TTL` on any response, wrapped secret IDs and logins, `wrapped_accessor` | Supported | `wrapping.go`: "a wrapped secret ID unwraps once", "a wrapped login unwraps to its token" |
-| Response wrapping | Header parsing: durations, seconds, `0`, errors | Supported | `wrapping.go`: "the wrap TTL header" |
+| Response wrapping | Header parsing: durations, seconds, `0`, negative values, errors | Supported | `wrapping.go`: "the wrap TTL header" |
 | Response wrapping | `unwrap` with the header token or a body token; single use; expiry | Supported | `wrapping.go`: "a wrapped secret ID unwraps once", "a wrapping token unwraps through the body too and expires" |
 | Response wrapping | `lookup` (unauthenticated), `wrap` | Supported | Same cases |
 | Response wrapping | A wrapping token serves only unwrapping, and any use spends it | Supported | `wrapping.go`: "a wrapping token is good for unwrapping only, and any use spends it" |
@@ -182,7 +185,7 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Transit | `datakey/plaintext`, `datakey/wrapped`, `bits` | Supported | `transit.go`: "a derived key wraps data keys per context" |
 | Transit | `rewrap` | Supported | `transit.go`: "rotation, minimum versions and rewrap" |
 | Transit | `rotate`, pinned `key_version` on encrypt | Supported | `transit.go`: "rotation, minimum versions and rewrap" |
-| Transit | `min_decryption_version`, `min_encryption_version` | Supported | `transit.go`: "rotation, minimum versions and rewrap"; `signing.go`: "ed25519 keys sign with a pinned version" |
+| Transit | `min_decryption_version`, `min_encryption_version`: decryption, signing and encryption below them refused, negative values refused | Supported | `transit.go`: "rotation, minimum versions and rewrap", "retired versions encrypt nothing"; `signing.go`: "ed25519 keys sign with a pinned version", "signing respects the minimum encryption version" |
 | Transit | `config`: `deletion_allowed`, one-way `exportable` | Supported | `transit.go`: "keys are kept unless deletion is allowed", "key material is exported only when exportable" |
 | Transit | `config`: `allow_plaintext_backup` | Partial | Stored one-way; there is no backup endpoint |
 | Transit | `auto_rotate_period` | Partial | Validated and stored, never acted on |
@@ -192,8 +195,9 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Transit | `sign` and `verify`: ECDSA JWS marshaling, `prehashed`, SHA-3 hashes | Partial | No contract case |
 | Transit | Keys that cannot sign, keys that do not exist | Supported | `signing.go`: "keys that cannot sign, and keys that do not exist" |
 | Transit | `export`: `encryption-key`, `public-key`, refusals of keys that are not exportable or do not support the type | Supported | `transit.go`: "key material is exported only when exportable"; `signing.go`: "RSA keys sign PKCS #1 v1.5 and PSS" |
-| Transit | `export`: `signing-key` of an exportable key, `hmac-key`, a single version | Partial | No contract case |
-| Transit | `wrapping_key` | Supported | `import.go`: "an RSA key imports as hepa imports the GitHub App key". baomem shares one RSA-4096 key per process; OpenBao keeps one per mount |
+| Transit | `export`: `signing-key` of exportable ECDSA and RSA keys, by `latest`, number or `v`-number | Supported | `transit.go`: "exported private keys are PEM, by any version form" |
+| Transit | `export`: `hmac-key` | Partial | No contract case |
+| Transit | `wrapping_key` (one per mount) | Supported | `import.go`: "an RSA key imports as hepa imports the GitHub App key" |
 | Transit | BYOK `import` of RSA, Ed25519 and AES keys, `allow_rotation`, refusals | Supported | `import.go`: all three cases |
 | Transit | Public-key import, `import_version` | Not implemented → 501 | |
 | Transit | `batch_input` on encrypt, decrypt, rewrap, sign, verify | Not implemented → 501 | |
@@ -210,10 +214,14 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 
 ## Contract suite
 
-[`contract/`](contract) holds 46 cases, each a sequence of API calls with the exact statuses, error
-messages and response fields OpenBao 2.7.3 answers. `make test` runs them against baomem;
-`make contract` fetches the pinned OpenBao release, checks its SHA-256, and runs them against a
-`bao server -dev` child process on a loopback port. CI runs both on every pull request.
+[`contract/`](contract) holds a case per promised behavior, each a sequence of API calls with the
+exact statuses, error messages and response fields OpenBao 2.7.3 answers. `make test` runs them
+against baomem; `make contract` fetches the pinned OpenBao release, checks its SHA-256, and runs them
+against a `bao server -dev` child process on a loopback port. CI runs both on every pull request.
+
+`make contract` also runs `TestDifferential`: probes sent to both baomem and the real server, whose
+statuses and error messages must match, so a request baomem accepts and OpenBao refuses (or the
+reverse) cannot slip back in. Add a probe whenever such a divergence is found.
 
 The suite runs against any OpenBao-compatible server; baomem's own run is:
 
@@ -231,7 +239,7 @@ The suite runs against any OpenBao-compatible server; baomem's own run is:
   answers `501` with `baomem: <path> is not implemented`.
 - Plain HTTP on 127.0.0.1 only, and state in memory only.
 - Ciphertexts, signatures and tokens never carry over between baomem and OpenBao: each holds its
-  own keys. One import wrapping key serves every transit mount of a process.
+  own keys.
 - Parameter type errors carry OpenBao-like, not identical, messages, and unrecognized parameters
   produce no warnings.
 

@@ -1,6 +1,6 @@
 //go:build contract
 
-package contract_test
+package contract
 
 import (
 	"context"
@@ -13,19 +13,26 @@ import (
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/hepdevorg/baomem/contract"
 )
 
 // TestOpenBao runs the contract against a real `bao server -dev`, the
 // binary BAOMEM_BAO names (make contract fetches the pinned release).
 func TestOpenBao(t *testing.T) {
+	target := startOpenBao(t, 0)
+	Run(t, func(testing.TB) Target { return target })
+}
+
+// startOpenBao starts `bao server -dev` on a loopback port (offset ports
+// into with-test-lock's block, when there is one) until the test ends.
+func startOpenBao(t *testing.T, offset int) Target {
+	t.Helper()
+
 	binary, ok := os.LookupEnv("BAOMEM_BAO")
 	if !ok || binary == "" {
 		t.Fatal("BAOMEM_BAO must name the bao binary; run make contract")
 	}
 
-	address := "127.0.0.1:" + freePort(t)
+	address := "127.0.0.1:" + freePort(t, offset)
 	root := randomHex(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -49,7 +56,7 @@ func TestOpenBao(t *testing.T) {
 		}
 	})
 
-	target := contract.Target{
+	target := Target{
 		Address:   "http://" + address,
 		RootToken: root,
 		Advance: func(d time.Duration) {
@@ -60,14 +67,20 @@ func TestOpenBao(t *testing.T) {
 		},
 	}
 	waitHealthy(t, target.Address)
-	contract.Run(t, func(testing.TB) contract.Target { return target })
+
+	return target
 }
 
-func freePort(t *testing.T) string {
+func freePort(t *testing.T, offset int) string {
 	t.Helper()
 
 	if base, ok := os.LookupEnv("HEP_GATE_PORT_BASE"); ok && base != "" {
-		return base
+		port, err := strconv.Atoi(base)
+		if err != nil {
+			t.Fatalf("HEP_GATE_PORT_BASE %q", base)
+		}
+
+		return strconv.Itoa(port + offset)
 	}
 
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
