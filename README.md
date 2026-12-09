@@ -1,48 +1,77 @@
 # baomem
 
-An in-process test double of [OpenBao](https://openbao.org) 2.7.3 for Go tests. `baomem.New(t)`
-starts an HTTP server on a loopback port that answers the OpenBao API, with OpenBao's status codes
-and error messages, for what most services use OpenBao for: transit keys, AppRole logins with
-response-wrapped secret IDs, tokens, ACL policies and namespaces. It needs no Docker, no network and
-no `bao` binary, starts in milliseconds and keeps everything in memory.
+An in-process OpenBao 2.7.3 test double for Go, held to the real server by a shared contract suite.
+
+[![CI status of the main branch](https://img.shields.io/github/actions/workflow/status/hepdevorg/baomem/ci.yml?branch=main&label=CI)](https://github.com/hepdevorg/baomem/actions/workflows/ci.yml)
+[![Go package reference on pkg.go.dev](https://pkg.go.dev/badge/github.com/hepdevorg/baomem.svg)](https://pkg.go.dev/github.com/hepdevorg/baomem)
+[![Latest release](https://img.shields.io/github/v/release/hepdevorg/baomem)](https://github.com/hepdevorg/baomem/releases/latest)
+[![Go version from go.mod](https://img.shields.io/github/go-mod/go-version/hepdevorg/baomem)](https://github.com/hepdevorg/baomem/blob/main/go.mod)
+[![License: MIT](https://img.shields.io/github/license/hepdevorg/baomem)](https://github.com/hepdevorg/baomem/blob/main/LICENSE)
+[![OpenBao 2.7.3 contract suite: passing in CI](https://img.shields.io/badge/OpenBao_2.7.3_contract-passing-brightgreen)](#contract-suite)
+
+## Why
+
+Tests of a service that keeps its keys in OpenBao either start a container, which is slow and needs
+Docker, or mock the client, which proves nothing about OpenBao. baomem answers the OpenBao HTTP API
+from memory inside the test process, and a contract suite that also runs against a real
+`bao server -dev` keeps its answers honest.
+
+## Install
+
+```sh
+go get github.com/hepdevorg/baomem@latest
+```
+
+## Quick start
 
 ```go
-import "github.com/hepdevorg/baomem"
-
-func TestEvidenceKeys(t *testing.T) {
+func TestQuickStart(t *testing.T) {
 	bao := baomem.New(t) // stopped when the test ends
 
-	// bao.URL is the address (BAO_ADDR) and bao.RootToken the root token, as
-	// `bao server -dev -dev-root-token-id=...` gives them. Configure it over
-	// the API as an operator would: mounts, policies, AppRoles, keys.
-	client := yourOpenBaoClient(bao.URL, bao.RootToken)
-	// ...
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, bao.URL+"/v1/sys/mounts/transit",
+		strings.NewReader(`{"type":"transit"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	// Expire tokens, secret IDs and wrapping tokens without waiting.
-	bao.Advance(2 * time.Hour)
+	request.Header.Set("X-Vault-Token", bao.RootToken)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("enable transit: %d", response.StatusCode)
+	}
 }
 ```
 
-`baomem.Start()` starts one outside a test; `Close` stops it. `WithRootToken` sets the root
-token's ID.
+`bao.URL` is the address (`BAO_ADDR`) and `bao.RootToken` the root token, as
+`bao server -dev -dev-root-token-id=...` gives them: point the OpenBao client under test at them and
+configure the double through the API as an operator configures OpenBao. `bao.Advance(d)` moves its
+clock; `baomem.Start()` and `Close` run one outside a test. The
+[`baomem-testing`](skills/baomem-testing/SKILL.md) skill walks through policies, AppRole and transit.
+
+## Features at a glance
+
+- Namespaces, tokens, ACL policies (parsed with OpenBao's own HCL fork), AppRole and response
+  wrapping, with OpenBao's status codes and error messages.
+- Transit: AES-GCM, Ed25519, ECDSA and RSA keys; derived keys; data keys; sign and verify;
+  rotation and minimum versions; export; bring-your-own-key import.
+- A fresh, isolated server per test that starts in milliseconds; no Docker, no network, no `bao`
+  binary.
+- A movable clock, so TTLs expire without waiting.
+- `501 Not Implemented` for every OpenBao path it does not serve, never an imitation.
 
 ## Fidelity
 
-The [`contract`](contract) package is the behavior baomem promises: 46 cases, each a sequence of
-API calls with the exact statuses, error messages and response fields OpenBao 2.7.3 answers. The
-same suite runs against baomem in `make test` and against a real `bao server -dev` 2.7.3 in
-`make contract`, and both must pass. Every case was written against the real server first.
-
-Anything outside the contract follows OpenBao's documentation and source, but is not proven: a
-client that depends on such behavior should add a contract case (see [AGENTS.md](AGENTS.md)).
-
-The contract runs against any OpenBao-compatible server:
-
-```go
-contract.Run(t, func(t testing.TB) contract.Target {
-	return contract.Target{Address: addr, RootToken: root, Advance: wait}
-})
-```
+baomem promises what the [contract suite](#contract-suite) checks, and each case was written against
+the real server first. The table below maps every OpenBao 2.7.3 capability to that promise.
 
 ### Capabilities of OpenBao 2.7.3 and baomem's support
 
@@ -57,6 +86,8 @@ auth|secret|database` on a `bao server -dev` 2.7.3) and the paths its API serves
 - **Not implemented → 501**: baomem answers `501` with `baomem: <path> is not implemented` (or,
   for an engine or method, when enabling it), never an imitation of OpenBao's answer;
   `TestUnimplementedAnswers501` checks one request per row.
+- **Not implemented** (no 501): a setting accepted and ignored, or a transport baomem lacks; the
+  notes say which.
 
 Contract cases are named by their file in [`contract/`](contract) and their title.
 
@@ -177,27 +208,54 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Secrets engines | Cubbyhole | Not implemented → 501 | Every `cubbyhole/*` path |
 | Identity | Entities, aliases, groups, group aliases, lookups, OIDC provider, identity tokens, login MFA | Not implemented → 501 | Every `identity/*` path. AppRole tokens still carry a stable `entity_id` per role |
 
-Two consequences apply everywhere: ciphertexts, signatures and tokens never carry over between
-baomem and OpenBao (each holds its own keys), and parameter type errors carry OpenBao-like, not
-identical, messages, with no warnings for unrecognized parameters.
+## Contract suite
+
+[`contract/`](contract) holds 46 cases, each a sequence of API calls with the exact statuses, error
+messages and response fields OpenBao 2.7.3 answers. `make test` runs them against baomem;
+`make contract` fetches the pinned OpenBao release, checks its SHA-256, and runs them against a
+`bao server -dev` child process on a loopback port. CI runs both on every pull request.
+
+The suite runs against any OpenBao-compatible server; baomem's own run is:
+
+```go
+	contract.Run(t, func(t testing.TB) contract.Target {
+		s := baomem.New(t)
+
+		return contract.Target{Address: s.URL, RootToken: s.RootToken, Advance: s.Advance}
+	})
+```
+
+## Limitations
+
+- Everything marked Not implemented in the [capabilities table](#capabilities-of-openbao-273-and-baomems-support)
+  answers `501` with `baomem: <path> is not implemented`.
+- Plain HTTP on 127.0.0.1 only, and state in memory only.
+- Ciphertexts, signatures and tokens never carry over between baomem and OpenBao: each holds its
+  own keys. One import wrapping key serves every transit mount of a process.
+- Parameter type errors carry OpenBao-like, not identical, messages, and unrecognized parameters
+  produce no warnings.
 
 ## Development
 
-| Command | What it runs | Needs |
-|---|---|---|
-| `make fast` | format check, strict lint, the contract against baomem and unit tests (about 3 s warm) | Go |
-| `make race` | the tests under the race detector | Go |
-| `make contract` | the contract against a real `bao server -dev` 2.7.3 | the pinned release, which `make bao` fetches once and checks against its SHA-256 |
-| `make gate` | `fast`, `race` and `contract`: the merge evidence | |
+| Command | Runs |
+|---|---|
+| `make fast` | format check, strict lint, tests (about 3 s warm): before every push |
+| `make race` | the tests under the race detector |
+| `make contract` | the contract against the pinned `bao server -dev` 2.7.3 |
+| `make gate` | `fast`, `race` and `contract`: the merge evidence, with CI |
 
-CI (`.github/workflows/ci.yml`, GitHub-hosted Linux and macOS runners) runs `make gate` on every
-pull request and every push to `main`.
+CI ([`ci.yml`](.github/workflows/ci.yml)) runs `make gate` on Linux and macOS for every pull request
+and every push to `main`.
 
-The contract tier starts the `bao` binary as a child process on a loopback port with a clean
-environment; it uses no Docker. Scratch files go under `~/.cache/baomem/tmp` unless `TMPDIR` is
-set.
+## Contributing
+
+A new capability starts as a contract case run against the real server, then the double, then its
+row in the capabilities table: the [`baomem-contract`](skills/baomem-contract/SKILL.md) skill has
+the steps, and [AGENTS.md](AGENTS.md) the repository's rules. Coding agents also have
+[`baomem-testing`](skills/baomem-testing/SKILL.md) and
+[`baomem-migrate-from-container`](skills/baomem-migrate-from-container/SKILL.md).
 
 ## License
 
-MIT, except [`defaultpolicy.hcl`](defaultpolicy.hcl): OpenBao's default policy, which baomem
-serves as every namespace's default policy, under the Mozilla Public License 2.0 as in OpenBao.
+MIT, except [`defaultpolicy.hcl`](defaultpolicy.hcl): OpenBao's default policy, which every
+namespace starts with, under the Mozilla Public License 2.0 as in OpenBao.
