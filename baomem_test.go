@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"testing"
 
 	"github.com/hepdevorg/baomem"
@@ -59,5 +60,148 @@ func TestCloseLeavesOtherConnectionsAlone(t *testing.T) {
 
 	if !health() {
 		t.Fatal("closing one double closed another double's idle connection")
+	}
+}
+
+// Every path README lists as not implemented answers 501, never an answer
+// that looks like OpenBao's: a client must not mistake a gap for behavior.
+func TestUnimplementedAnswers501(t *testing.T) {
+	t.Parallel()
+
+	bao := baomem.New(t)
+	call := func(method, path, body string, token bool) int {
+		request, err := http.NewRequestWithContext(t.Context(), method, bao.URL+"/v1/"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if token {
+			request.Header.Set("X-Vault-Token", bao.RootToken)
+		}
+
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := response.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		return response.StatusCode
+	}
+
+	for _, mount := range []string{"sys/mounts/transit", "sys/auth/approle"} {
+		kind := mount[strings.LastIndex(mount, "/")+1:]
+		if status := call(http.MethodPost, mount, `{"type":"`+kind+`"}`, true); status != http.StatusNoContent {
+			t.Fatalf("enable %s: %d", kind, status)
+		}
+	}
+
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "sys/mounts/kv", `{"type":"kv"}`},
+		{http.MethodPost, "sys/mounts/kv2", `{"type":"kv-v2"}`},
+		{http.MethodPost, "sys/mounts/pki", `{"type":"pki"}`},
+		{http.MethodPost, "sys/mounts/ssh", `{"type":"ssh"}`},
+		{http.MethodPost, "sys/mounts/totp", `{"type":"totp"}`},
+		{http.MethodPost, "sys/mounts/db", `{"type":"database"}`},
+		{http.MethodPost, "sys/mounts/k8s", `{"type":"kubernetes"}`},
+		{http.MethodPost, "sys/mounts/rabbit", `{"type":"rabbitmq"}`},
+		{http.MethodPost, "sys/auth/userpass", `{"type":"userpass"}`},
+		{http.MethodPost, "sys/auth/cert", `{"type":"cert"}`},
+		{http.MethodPost, "sys/auth/jwt", `{"type":"jwt"}`},
+		{http.MethodPost, "sys/auth/oidc", `{"type":"oidc"}`},
+		{http.MethodPost, "sys/auth/k8s", `{"type":"kubernetes"}`},
+		{http.MethodGet, "cubbyhole/x", ""},
+		{http.MethodGet, "identity/entity/id/x", ""},
+		{http.MethodGet, "sys/leader", ""},
+		{http.MethodPost, "sys/init", "{}"},
+		{http.MethodPost, "sys/seal", "{}"},
+		{http.MethodPost, "sys/unseal", "{}"},
+		{http.MethodPost, "sys/rekey/init", "{}"},
+		{http.MethodPost, "sys/rotate", "{}"},
+		{http.MethodPost, "sys/generate-root/attempt", "{}"},
+		{http.MethodPost, "sys/step-down", "{}"},
+		{http.MethodGet, "sys/ha-status", ""},
+		{http.MethodGet, "sys/host-info", ""},
+		{http.MethodGet, "sys/in-flight-req", ""},
+		{http.MethodGet, "sys/key-status", ""},
+		{http.MethodGet, "sys/version-history", ""},
+		{http.MethodGet, "sys/metrics", ""},
+		{http.MethodGet, "sys/pprof/heap", ""},
+		{http.MethodGet, "sys/monitor", ""},
+		{http.MethodGet, "sys/loggers", ""},
+		{http.MethodGet, "sys/config/cors", ""},
+		{http.MethodGet, "sys/config/ui/headers", ""},
+		{http.MethodGet, "sys/quotas/config", ""},
+		{http.MethodGet, "sys/locked-users", ""},
+		{http.MethodGet, "sys/plugins/catalog", ""},
+		{http.MethodGet, "sys/internal/specs/openapi", ""},
+		{http.MethodPost, "sys/tools/hash", `{"input":"aGVwYQ=="}`},
+		{http.MethodPost, "sys/tools/random", "{}"},
+		{http.MethodGet, "sys/raw/core", ""},
+		{http.MethodPost, "sys/remount", "{}"},
+		{http.MethodPost, "sys/capabilities-self", `{"path":"x"}`},
+		{http.MethodPost, "sys/decode-token", "{}"},
+		{http.MethodPost, "sys/leases/lookup", "{}"},
+		{http.MethodGet, "sys/workflows/manage", ""},
+		{http.MethodGet, "sys/external-keys/configs", ""},
+		{http.MethodPost, "sys/control-group/request", "{}"},
+		{http.MethodPost, "sys/mfa/validate", "{}"},
+		{http.MethodPost, "sys/audit/file", `{"type":"file"}`},
+		{http.MethodPost, "sys/audit-hash/file", `{"input":"x"}`},
+		{http.MethodPost, "sys/mounts/transit/tune", "{}"},
+		{http.MethodPost, "sys/auth/approle/tune", "{}"},
+		{http.MethodGet, "sys/policy", ""},
+		{http.MethodGet, "sys/policies/password/p", ""},
+		{http.MethodGet, "sys/policies/detailed/acl", ""},
+		{http.MethodPost, "sys/namespaces/api-lock/lock", "{}"},
+		{http.MethodPost, "sys/namespaces/team/seal", "{}"},
+		{http.MethodPost, "sys/wrapping/rewrap", `{"token":"x"}`},
+		{http.MethodPost, "auth/token/create/role", "{}"},
+		{http.MethodGet, "auth/token/roles/role", ""},
+		{"LIST", "auth/token/accessors", ""},
+		{http.MethodPost, "auth/token/renew-accessor", "{}"},
+		{http.MethodPost, "auth/token/revoke-orphan", "{}"},
+		{http.MethodPost, "auth/token/tidy", "{}"},
+		{http.MethodPost, "auth/approle/role/r/policies", "{}"},
+		{http.MethodPost, "auth/approle/role/r/custom-secret-id", "{}"},
+		{http.MethodPost, "auth/approle/tidy/secret-id", "{}"},
+		{http.MethodPost, "transit/hmac/k", "{}"},
+		{http.MethodPost, "transit/hash", "{}"},
+		{http.MethodPost, "transit/random", "{}"},
+		{http.MethodGet, "transit/backup/k", ""},
+		{http.MethodPost, "transit/restore", "{}"},
+		{http.MethodPost, "transit/cache-config", "{}"},
+		{http.MethodPost, "transit/config/keys", "{}"},
+		{http.MethodPost, "transit/derive-key/k", "{}"},
+		{http.MethodGet, "transit/byok-export/a/b", ""},
+		{http.MethodPost, "transit/keys/k/trim", "{}"},
+		{http.MethodPost, "transit/keys/k/import_version", "{}"},
+		{http.MethodPost, "transit/keys/k/csr", "{}"},
+		{http.MethodPost, "transit/keys/k/set-certificate", "{}"},
+		{http.MethodPost, "transit/keys/k/soft-delete", "{}"},
+		{http.MethodPost, "transit/keys/k/soft-delete-restore", "{}"},
+		{http.MethodPost, "transit/keys/k", `{"type":"chacha20-poly1305"}`},
+		{http.MethodPost, "transit/keys/k", `{"type":"xchacha20-poly1305"}`},
+		{http.MethodPost, "transit/keys/k", `{"type":"hmac"}`},
+		{http.MethodPost, "transit/keys/k", `{"type":"managed_key"}`},
+		{http.MethodPost, "transit/keys/k", `{"type":"mldsa-65"}`},
+		{http.MethodPost, "transit/keys/k", `{"type":"ed25519","derived":true}`},
+		{http.MethodPost, "transit/keys/k", `{"convergent_encryption":true,"derived":true}`},
+		{http.MethodPost, "transit/encrypt/k", `{"batch_input":[]}`},
+		{http.MethodPost, "transit/keys/p/import", `{"type":"rsa-2048","public_key":"x"}`},
+		{http.MethodPost, "auth/token/create", `{"type":"batch"}`},
+		{http.MethodPost, "auth/approle/role/r", `{"token_type":"batch"}`},
+	} {
+		if status := call(c.method, c.path, c.body, true); status != http.StatusNotImplemented {
+			t.Errorf("%s %s %s answered %d, want 501", c.method, c.path, c.body, status)
+		}
+	}
+
+	for _, path := range []string{"sys/leader", "sys/internal/specs/openapi", "sys/unseal"} {
+		if status := call(http.MethodGet, path, "", false); status != http.StatusNotImplemented {
+			t.Errorf("unauthenticated GET %s answered %d, want 501", path, status)
+		}
 	}
 }

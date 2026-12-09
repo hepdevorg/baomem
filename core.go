@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -494,6 +495,8 @@ func (c *core) route(r *request) *route {
 		r.mountPath, r.rest = "sys/", strings.TrimPrefix(strings.TrimPrefix(r.path, "sys"), "/")
 
 		return c.sysRoute(r)
+	case slices.Contains([]string{"cubbyhole", "identity"}, firstSegment(r.path)):
+		return unimplementedRoute(r.path, false)
 	case r.path == "auth/token" || strings.HasPrefix(r.path, "auth/token/"):
 		r.mountPath, r.rest = "auth/token/", strings.TrimPrefix(strings.TrimPrefix(r.path, "auth/token"), "/")
 
