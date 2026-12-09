@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -270,6 +271,47 @@ path "auth/token/lookup-self" {
 			renewed := usercontent.call(http.MethodPost, "auth/token/renew-self", nil).ok(t)
 			renewed.equal(t, 3600, "auth", "lease_duration")
 			renewed.equal(t, []string{"hepa-usercontent"}, "auth", "token_policies")
+		}},
+
+		{"retired versions encrypt nothing", func(t *testing.T, e *env) {
+			e.admin.call(http.MethodPost, "transit/keys/k", map[string]any{}).ok(t)
+			old := e.admin.call(http.MethodPost, "transit/encrypt/k", map[string]any{"plaintext": encoded("hepa")}).
+				ok(t).
+				text(t, "data", "ciphertext")
+			e.admin.call(http.MethodPost, "transit/keys/k/rotate", nil).ok(t)
+			e.admin.call(http.MethodPost, "transit/keys/k/config", map[string]any{"min_decryption_version": 2}).ok(t)
+
+			for _, c := range []struct {
+				path string
+				body map[string]any
+			}{
+				{"transit/encrypt/k", map[string]any{"plaintext": encoded("hepa"), "key_version": 1}},
+				{"transit/datakey/plaintext/k", map[string]any{"key_version": 1}},
+			} {
+				e.admin.call(http.MethodPost, c.path, c.body).fails(t, http.StatusBadRequest, "no such key version")
+			}
+
+			e.admin.call(http.MethodPost, "transit/rewrap/k", map[string]any{"ciphertext": old}).
+				fails(t, http.StatusBadRequest, "ciphertext or signature version is disallowed by policy (too old)")
+			e.admin.call(http.MethodPost, "transit/decrypt/k", map[string]any{"ciphertext": "vault:1:" + encoded("long enough but not sealed")}).
+				fails(t, http.StatusBadRequest, "invalid ciphertext: no prefix")
+			e.admin.call(http.MethodPost, "transit/keys/k/config", map[string]any{"min_decryption_version": -1}).
+				fails(t, http.StatusBadRequest, "min decryption version cannot be negative")
+		}},
+		{"exported private keys are PEM, by any version form", func(t *testing.T, e *env) {
+			for kind, trailing := range map[string]bool{"ecdsa-p256": false, "rsa-2048": true} {
+				e.admin.call(http.MethodPost, "transit/keys/"+kind, map[string]any{"type": kind, "exportable": true}).
+					ok(t)
+
+				for _, version := range []string{"", "/1", "/latest", "/v1"} {
+					exported := e.admin.call(http.MethodGet, "transit/export/signing-key/"+kind+version, nil).ok(t)
+					material := exported.text(t, "data", "keys", "1")
+
+					if strings.HasSuffix(material, "\n") != trailing || !strings.HasPrefix(material, "-----BEGIN ") {
+						t.Fatalf("exported %s %q", kind, material)
+					}
+				}
+			}
 		}},
 	}
 }

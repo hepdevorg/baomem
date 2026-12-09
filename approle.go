@@ -1,6 +1,7 @@
 package baomem
 
 import (
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -202,6 +203,10 @@ func (a *approleEngine) writeRole(r *request, name string) (*reply, *apiError) {
 		return nil, failure
 	}
 
+	if failure := next.validate(); failure != nil {
+		return nil, failure
+	}
+
 	if !next.bindSecretID && len(next.secretCIDRs) == 0 && len(next.tokenCIDRs) == 0 {
 		return nil, userError("at least one constraint should be enabled on the role")
 	}
@@ -350,16 +355,53 @@ func (a *approleEngine) secretID(r *request, name string) (*reply, *apiError) {
 	}
 
 	if !ok {
-		return nil, userError("role %q does not exist", name)
+		return nil, &apiError{
+			status:   http.StatusNotFound,
+			messages: []string{fmt.Sprintf("role %q does not exist", name)},
+		}
+	}
+
+	if !current.bindSecretID {
+		return nil, userError("bind_secret_id is not set on the role")
 	}
 
 	s := &secretID{
 		id: randomUUID(), accessor: randomUUID(), role: name, numUses: current.secretNumUses, created: r.now,
 	}
 
-	ttl := current.secretTTL
-
 	var failure *apiError
+
+	if s.cidrs, failure = cidrSubset(r.data, "cidr_list", current.secretCIDRs); failure != nil {
+		return nil, failure
+	}
+
+	roleTokenCIDRs := make([]string, len(current.tokenCIDRs))
+	for i, prefix := range hostCIDRs(current.tokenCIDRs) {
+		roleTokenCIDRs[i] = prefix
+	}
+
+	tokenCIDRs, failure := cidrSubset(r.data, "token_bound_cidrs", roleTokenCIDRs)
+	if failure != nil {
+		return nil, failure
+	}
+
+	s.tokenCIDRs = prefixes(tokenCIDRs)
+
+	if r.data.has("num_uses") {
+		if s.numUses, failure = r.data.integer("num_uses", 0); failure != nil {
+			return nil, failure
+		}
+
+		if s.numUses < 0 {
+			return nil, userError("num_uses cannot be negative")
+		}
+
+		if current.secretNumUses > 0 && (s.numUses == 0 || s.numUses > current.secretNumUses) {
+			return nil, userError("num_uses cannot be higher than the role's secret_id_num_uses")
+		}
+	}
+
+	ttl := current.secretTTL
 
 	if r.data.has("ttl") {
 		if ttl, failure = r.data.duration("ttl"); failure != nil {
@@ -371,30 +413,8 @@ func (a *approleEngine) secretID(r *request, name string) (*reply, *apiError) {
 		}
 	}
 
-	if r.data.has("num_uses") {
-		if s.numUses, failure = r.data.integer("num_uses", 0); failure != nil {
-			return nil, failure
-		}
-
-		if current.secretNumUses > 0 && (s.numUses == 0 || s.numUses > current.secretNumUses) {
-			return nil, userError("num_uses cannot be higher than the role's secret_id_num_uses")
-		}
-	}
-
 	if ttl > 0 {
 		s.expire = r.now.Add(ttl)
-	}
-
-	if s.cidrs, failure = r.data.list("cidr_list"); failure != nil {
-		return nil, failure
-	}
-
-	if _, failure = r.data.cidrs("cidr_list"); failure != nil {
-		return nil, failure
-	}
-
-	if s.tokenCIDRs, failure = r.data.cidrs("token_bound_cidrs"); failure != nil {
-		return nil, failure
 	}
 
 	if s.metadata, failure = r.data.metadata("metadata"); failure != nil {
@@ -515,20 +535,27 @@ func (a *approleEngine) login(r *request) (*reply, *apiError) {
 		}
 	}
 
+	meta := map[string]string{"role_name": name}
+	tokenCIDRs := current.tokenCIDRs
+
+	if secret != nil {
+		if !allowed(prefixes(secret.cidrs), r.remote) {
+			if secret.numUses == 0 {
+				return nil, userError("source address %q unauthorized through CIDR restrictions on the secret ID",
+					r.remote.String())
+			}
+
+			return nil, userError("source address %q unauthorized by CIDR restrictions on the secret ID: %s",
+				r.remote.String(), "%!w(<nil>)")
+		}
+	}
+
 	if !allowed(prefixes(current.secretCIDRs), r.remote) {
 		return nil, userError("source address %q unauthorized by CIDR restrictions on the role: %s", r.remote.String(),
 			"%!w(<nil>)")
 	}
 
-	meta := map[string]string{"role_name": name}
-	tokenCIDRs := slices.Clone(current.tokenCIDRs)
-
 	if secret != nil {
-		if !allowed(prefixes(secret.cidrs), r.remote) {
-			return nil, userError("source address %q unauthorized through CIDR restrictions on the secret ID",
-				r.remote.String())
-		}
-
 		if !a.spend(secret.id) {
 			return nil, errInvalidLogin
 		}
@@ -537,18 +564,23 @@ func (a *approleEngine) login(r *request) (*reply, *apiError) {
 			meta[k] = v
 		}
 
-		tokenCIDRs = append(tokenCIDRs, secret.tokenCIDRs...)
+		if len(secret.tokenCIDRs) > 0 {
+			tokenCIDRs = secret.tokenCIDRs
+		}
 	}
 
 	source := strings.TrimSuffix(strings.TrimPrefix(r.ns.path+r.mountPath, "auth/"), "/")
 
-	t, warnings := r.c.issue(tokenSpec{
+	t, warnings, failure := r.c.issue(tokenSpec{
 		ns: r.ns, policies: sanitizePolicies(current.tokenPolicies, !current.noDefault), path: r.path,
 		displayName: strings.ReplaceAll(source, "/", "-"), meta: meta, entityID: current.entityID,
 		ttl: current.tokenTTL, maxTTL: current.tokenMaxTTL, explicitMax: current.tokenExplicit,
 		period: current.tokenPeriod, numUses: current.tokenNumUses, renewable: true, orphan: true,
-		boundCIDRs: tokenCIDRs,
+		boundCIDRs: tokenCIDRs, login: &roleLogin{approle: a, role: name},
 	}, r.now)
+	if failure != nil {
+		return nil, failure
+	}
 
 	return &reply{auth: t.auth(r.now), warnings: warnings}, nil
 }
@@ -580,4 +612,64 @@ func (a *approleEngine) spend(id string) bool {
 	})
 
 	return spent
+}
+
+// validate refuses settings OpenBao refuses.
+func (rl *role) validate() *apiError {
+	switch {
+	case rl.secretNumUses < 0:
+		return userError("secret_id_num_uses cannot be negative")
+	case rl.tokenNumUses < 0:
+		return userError("'token_num_uses' cannot be negative")
+	case rl.tokenTTL < 0:
+		return userError("'token_ttl' cannot be negative")
+	case rl.tokenMaxTTL < 0:
+		return userError("'token_max_ttl' cannot be negative")
+	case rl.tokenPeriod < 0:
+		return userError("'token_period' cannot be negative")
+	case rl.tokenExplicit < 0:
+		return userError("'token_explicit_max_ttl' cannot be negative")
+	case rl.tokenTTL > 0 && rl.tokenMaxTTL > 0 && rl.tokenTTL > rl.tokenMaxTTL:
+		return userError("'token_ttl' cannot be greater than 'token_max_ttl'")
+	default:
+		return nil
+	}
+}
+
+// cidrSubset reads a secret ID's CIDR list from key, which must lie within
+// the role's blocks when the role has any.
+func cidrSubset(data fields, key string, role []string) ([]string, *apiError) {
+	blocks, failure := data.list(key)
+	if failure != nil {
+		return nil, failure
+	}
+
+	if _, failure = data.cidrs(key); failure != nil {
+		return nil, failure
+	}
+
+	if len(blocks) == 0 || len(role) == 0 {
+		return blocks, nil
+	}
+
+	roleBlocks := make([]string, len(role))
+	for i, block := range role {
+		if roleBlocks[i] = block; !strings.Contains(block, "/") {
+			roleBlocks[i] = block + "/32"
+		}
+	}
+
+	within := prefixes(roleBlocks)
+
+	for _, block := range prefixes(blocks) {
+		if !slices.ContainsFunc(
+			within,
+			func(p netip.Prefix) bool { return p.Bits() <= block.Bits() && p.Contains(block.Addr()) },
+		) {
+			return nil, internalError("failed to verify subset relationship between CIDR blocks on the role %q and "+
+				"CIDR blocks on the secret ID %q: %s", roleBlocks, blocks, "%!w(<nil>)")
+		}
+	}
+
+	return blocks, nil
 }

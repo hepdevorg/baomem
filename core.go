@@ -3,6 +3,7 @@ package baomem
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
@@ -68,8 +69,7 @@ type namespace struct {
 	uuid     string
 	path     string
 	metadata map[string]string
-	secrets  *xsync.Map[string, *mount]
-	auths    *xsync.Map[string, *mount]
+	table    atomic.Pointer[routeTable]
 	policies *xsync.Map[string, *policy]
 	// builtin holds the accessors of the mounts every namespace has.
 	builtin map[string]string
@@ -78,14 +78,14 @@ type namespace struct {
 func newNamespace(id, path string, metadata map[string]string, now time.Time) *namespace {
 	ns := &namespace{
 		id: id, uuid: randomUUID(), path: path, metadata: metadata,
-		secrets:  xsync.NewMap[string, *mount](),
-		auths:    xsync.NewMap[string, *mount](),
 		policies: xsync.NewMap[string, *policy](),
 		builtin: map[string]string{
 			"sys/": "system_" + randomHex(8), "cubbyhole/": "cubbyhole_" + randomHex(8),
 			"identity/": "identity_" + randomHex(8), "token/": "auth_token_" + randomHex(8),
 		},
 	}
+
+	ns.table.Store(&routeTable{secrets: map[string]*mount{}, auths: map[string]*mount{}, children: map[string]bool{}})
 
 	defaultPolicy, err := parsePolicy("default", path, defaultPolicyRules, now)
 	if err != nil {
@@ -396,11 +396,15 @@ func wrapHeader(value string) (time.Duration, *apiError) {
 	}
 
 	ttl, err := parseDuration(value)
+	if err == nil && ttl < 0 {
+		err = errors.New("requested wrap ttl cannot be negative")
+	}
+
 	if err != nil {
 		return 0, userError("error parsing %s header: %v", "X-Vault-Wrap-TTL", err)
 	}
 
-	return max(ttl, 0), nil
+	return ttl, nil
 }
 
 func requestToken(hr *http.Request) string {
@@ -458,7 +462,7 @@ func (c *core) authorize(r *request, rt *route, tokenID string) (*token, bool, *
 		r.op = opCreate
 	}
 
-	allowed := c.aclOf(t).allows(check{
+	allowed := c.aclOf(t, r.now).allows(check{
 		path: r.ns.path + r.path, op: r.op, data: r.data, wrapTTL: r.wrapTTL, sudo: rt != nil && rt.sudo, ns: r.ns,
 	})
 
@@ -472,7 +476,7 @@ func (c *core) authorize(r *request, rt *route, tokenID string) (*token, bool, *
 	return used, allowed, nil
 }
 
-func (c *core) aclOf(t *token) *acl {
+func (c *core) aclOf(t *token, now time.Time) *acl {
 	if t.isRoot() {
 		return &acl{root: t.ns}
 	}
@@ -485,7 +489,7 @@ func (c *core) aclOf(t *token) *acl {
 		}
 	}
 
-	return newACL(policies)
+	return newACL(policies, now)
 }
 
 // route finds what serves the request's path; nil when no mount does.
@@ -502,7 +506,7 @@ func (c *core) route(r *request) *route {
 
 		return c.tokenRoute(r)
 	case strings.HasPrefix(r.path, "auth/"):
-		m, rest, ok := longestMount(r.ns.auths, strings.TrimPrefix(r.path, "auth/"))
+		m, rest, ok := longestMount(r.ns.routes().auths, strings.TrimPrefix(r.path, "auth/"))
 		if !ok {
 			return nil
 		}
@@ -511,7 +515,7 @@ func (c *core) route(r *request) *route {
 
 		return m.approle.route(r)
 	default:
-		m, rest, ok := longestMount(r.ns.secrets, r.path)
+		m, rest, ok := longestMount(r.ns.routes().secrets, r.path)
 		if !ok {
 			return nil
 		}
@@ -520,27 +524,4 @@ func (c *core) route(r *request) *route {
 
 		return m.transit.route(r)
 	}
-}
-
-func longestMount(mounts *xsync.Map[string, *mount], path string) (*mount, string, bool) {
-	var best *mount
-
-	mounts.Range(func(key string, m *mount) bool {
-		if (strings.HasPrefix(path, key) || path+"/" == key) && (best == nil || len(key) > len(best.path)) {
-			best = m
-		}
-
-		return true
-	})
-
-	if best == nil {
-		return nil, "", false
-	}
-
-	rest := strings.TrimPrefix(path, best.path)
-	if path+"/" == best.path {
-		rest = ""
-	}
-
-	return best, rest, true
 }

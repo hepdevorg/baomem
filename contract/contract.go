@@ -248,6 +248,9 @@ func (r reply) fails(t testing.TB, code int, messages ...string) {
 	}
 }
 
+// multi formats one error message as OpenBao answers a backend failure.
+func multi(message string) string { return "1 error occurred:\n\t* " + message + "\n\n" }
+
 // denied checks the refusal of a token without the capability.
 func (r reply) denied(t testing.TB) {
 	t.Helper()
