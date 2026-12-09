@@ -328,6 +328,33 @@ path "auth/token/revoke-accessor" { capabilities = ["update"] }`
 			return e.admin.call(http.MethodPost, "auth/token/revoke-accessor",
 				map[string]any{"accessor": deletedNamespaceAccessor(t, e)})
 		}},
+		{"renew-self on the last use", func(t *testing.T, e *env) reply {
+			token := createToken(e.admin, map[string]any{"policies": []string{"default"}, "num_uses": 1}).ok(t)
+
+			return e.admin.as(token.text(t, "auth", "client_token")).call(http.MethodPost, "auth/token/renew-self", nil)
+		}},
+		{"secret ID IPv6 token CIDRs under a role's IPv6 host", func(_ *testing.T, e *env) reply {
+			e.role("bound", map[string]any{"token_policies": "default", "token_bound_cidrs": "::1/128"})
+
+			return e.admin.call(http.MethodPost, "auth/approle/role/bound/secret-id",
+				map[string]any{"token_bound_cidrs": "::/64"})
+		}},
+		{"secret ID token CIDRs naming a host of the role's block", func(_ *testing.T, e *env) reply {
+			e.role("bound", map[string]any{"token_policies": "default", "token_bound_cidrs": "10.0.0.0/8"})
+
+			return e.admin.call(http.MethodPost, "auth/approle/role/bound/secret-id",
+				map[string]any{"token_bound_cidrs": "10.1.2.3/16"})
+		}},
+		{"secret ID CIDRs under a role's non-canonical block", func(_ *testing.T, e *env) reply {
+			e.role("bound", map[string]any{"token_policies": "default", "secret_id_bound_cidrs": "10.0.0.0/0"})
+
+			return e.admin.call(http.MethodPost, "auth/approle/role/bound/secret-id",
+				map[string]any{"cidr_list": "10.1.0.0/16"})
+		}},
+		{"role token CIDRs that are no address", func(_ *testing.T, e *env) reply {
+			return e.admin.call(http.MethodPost, "auth/approle/role/bad",
+				map[string]any{"token_policies": "default", "token_bound_cidrs": "bogus"})
+		}},
 		{"unknown route without a token", func(_ *testing.T, e *env) reply {
 			return e.admin.as("").call(http.MethodGet, "nowhere", nil)
 		}},

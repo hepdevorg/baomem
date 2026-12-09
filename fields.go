@@ -227,7 +227,8 @@ func (f fields) cidrs(key string) ([]netip.Prefix, *apiError) {
 		if parseErr != nil {
 			addr, addrErr := netip.ParseAddr(item)
 			if addrErr != nil {
-				return nil, userError("invalid CIDR %q", item)
+				return nil, userError("error parsing address %q: Unable to convert %q to an IPv4 or IPv6 address, "+
+					"or a UNIX Socket", item, item)
 			}
 
 			prefix = netip.PrefixFrom(addr, addr.BitLen())

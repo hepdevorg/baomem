@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/puzpuzpuz/xsync/v4"
 )
 
 // Server is one running double. Its state lives in memory and ends with it.
@@ -25,11 +27,31 @@ type Server struct {
 	// token of `bao server -dev`.
 	RootToken string
 
-	core   *core
-	server *http.Server
+	core     *core
+	server   *http.Server
+	listener *closeOnce
+	// conns holds each open connection's state, so Close can drop at once
+	// the ones with no request in flight.
+	conns *xsync.Map[net.Conn, http.ConnState]
 	// served receives Serve's result once the server stops.
 	served chan error
 	closed atomic.Bool
+}
+
+// closeOnce is a listener whose Close acts once: Close shuts it before
+// http.Server.Shutdown closes it again.
+type closeOnce struct {
+	net.Listener
+
+	closed atomic.Bool
+}
+
+func (l *closeOnce) Close() error {
+	if !l.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+
+	return l.Listener.Close()
 }
 
 // Option configures a server.
@@ -61,12 +83,23 @@ func Start(options ...Option) (*Server, error) {
 	}
 
 	c := newCore(s.rootToken)
+	conns := xsync.NewMap[net.Conn, http.ConnState]()
 	server := &Server{
 		URL: "http://" + listener.Addr().String(), RootToken: s.rootToken, core: c,
-		server: &http.Server{Handler: c, ReadHeaderTimeout: 10 * time.Second}, served: make(chan error, 1),
+		server: &http.Server{
+			Handler: c, ReadHeaderTimeout: 10 * time.Second,
+			ConnState: func(conn net.Conn, state http.ConnState) {
+				if state == http.StateClosed || state == http.StateHijacked {
+					conns.Delete(conn)
+				} else {
+					conns.Store(conn, state)
+				}
+			},
+		},
+		listener: &closeOnce{Listener: listener}, conns: conns, served: make(chan error, 1),
 	}
 
-	go func() { server.served <- server.server.Serve(listener) }()
+	go func() { server.served <- server.server.Serve(server.listener) }()
 
 	return server, nil
 }
@@ -94,7 +127,8 @@ func New(t testing.TB, options ...Option) *Server {
 func (s *Server) Advance(d time.Duration) { s.core.offset.Add(int64(d)) }
 
 // Close stops the server once its requests in flight finish, and drops its
-// state; later calls do nothing. Unlike httptest's servers it leaves
+// state; later calls do nothing. Connections with no request in flight,
+// including ones a client opened and never used, close at once. Unlike httptest's servers it leaves
 // http.DefaultTransport alone, so closing one double never breaks a request
 // another test is making to another.
 func (s *Server) Close() error {
@@ -102,19 +136,35 @@ func (s *Server) Close() error {
 		return nil
 	}
 
+	// http.Server.Shutdown waits up to five seconds for a connection that
+	// never sent a request, and clients keep spare ones open: accept no more,
+	// and close every connection that is not serving a request.
+	stopped := s.listener.Close()
+
+	s.conns.Range(func(conn net.Conn, state http.ConnState) bool {
+		if state != http.StateNew && state != http.StateIdle {
+			return true
+		}
+
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			stopped = errors.Join(stopped, err)
+		}
+
+		return true
+	})
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	shutdown := s.server.Shutdown(ctx)
-	if shutdown != nil {
-		shutdown = errors.Join(shutdown, s.server.Close())
+	if err := s.server.Shutdown(ctx); err != nil {
+		stopped = errors.Join(stopped, err, s.server.Close())
 	}
 
-	if err := <-s.served; !errors.Is(err, http.ErrServerClosed) {
-		return errors.Join(shutdown, err)
+	if err := <-s.served; !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+		return errors.Join(stopped, err)
 	}
 
-	return shutdown
+	return stopped
 }
 
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

@@ -1,6 +1,7 @@
 package baomem
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -373,12 +374,7 @@ func (a *approleEngine) secretID(r *request, name string) (*reply, *apiError) {
 		return nil, failure
 	}
 
-	roleTokenCIDRs := make([]string, len(current.tokenCIDRs))
-	for i, prefix := range current.tokenCIDRs {
-		roleTokenCIDRs[i] = prefix.String()
-	}
-
-	tokenCIDRs, failure := cidrSubset(r.data, "token_bound_cidrs", "token ", roleTokenCIDRs)
+	tokenCIDRs, failure := cidrSubset(r.data, "token_bound_cidrs", "token ", hostCIDRs(current.tokenCIDRs))
 	if failure != nil {
 		return nil, failure
 	}
@@ -635,24 +631,62 @@ func (rl *role) validate() *apiError {
 }
 
 // cidrSubset reads a secret ID's CIDR list from key, which must lie within
-// the role's blocks when the role has any.
+// the role's blocks when the role has any. As in OpenBao, a role block
+// without a prefix length (a single host, IPv6 included) is read as /32.
 func cidrSubset(data fields, key, kind string, role []string) ([]string, *apiError) {
 	blocks, failure := data.blocks(key, kind)
 	if failure != nil || len(blocks) == 0 || len(role) == 0 {
 		return blocks, failure
 	}
 
-	within := prefixes(role)
+	roleBlocks := make([]string, len(role))
+	for i, block := range role {
+		if roleBlocks[i] = block; !strings.Contains(block, "/") {
+			roleBlocks[i] = block + "/32"
+		}
+	}
+
+	within := prefixes(roleBlocks)
 
 	for _, block := range prefixes(blocks) {
-		if !slices.ContainsFunc(
-			within,
-			func(p netip.Prefix) bool { return p.Bits() <= block.Bits() && p.Contains(block.Addr()) },
-		) {
+		reason := "%!w(<nil>)"
+		found := false
+
+		for _, outer := range within {
+			subset, err := subsetOf(outer, block)
+			if err != nil {
+				reason, found = err.Error(), false
+
+				break
+			}
+
+			if subset {
+				found = true
+
+				break
+			}
+		}
+
+		if !found {
 			return nil, internalError("failed to verify subset relationship between CIDR blocks on the role %q and "+
-				"CIDR blocks on the secret ID %q: %s", role, blocks, "%!w(<nil>)")
+				"CIDR blocks on the secret ID %q: %s", roleBlocks, blocks, reason)
 		}
 	}
 
 	return blocks, nil
+}
+
+// subsetOf is OpenBao's cidrutil.Subset: whether block lies within outer,
+// refusing a zero prefix length on any address but the zero one.
+func subsetOf(outer, block netip.Prefix) (bool, error) {
+	switch {
+	case outer.Bits() == 0 && !outer.Addr().IsUnspecified():
+		return false, errors.New("CIDR to be checked against is not in its canonical form")
+	case block.Bits() == 0 && !block.Addr().IsUnspecified():
+		return false, errors.New("CIDR that needs to be checked is not in its canonical form")
+	case block.Bits() < outer.Bits():
+		return false, nil
+	default:
+		return outer.Contains(block.Masked().Addr()), nil
+	}
 }

@@ -144,7 +144,7 @@ Contract cases are named by their file in [`contract/`](contract) and their titl
 | Tokens | `revoke` of another token | Partial | No contract case |
 | Tokens | TTL expiry | Supported | `tokens.go`: "a token expires at the end of its TTL" |
 | Tokens | Periodic tokens, explicit max TTL, capping warning | Supported | `tokens.go`: "a periodic token renews up to its explicit max TTL" |
-| Tokens | Use counts, a denied request spending a use; a token on its last use creates no tokens | Supported | `tokens.go`: "a token with uses is revoked by its last use, a denied use included"; `differential_test.go`: "child of a token on its last use", "orphan of a token on its last use" |
+| Tokens | Use counts, a denied request spending a use; a token on its last use creates no tokens and does not renew | Supported | `tokens.go`: "a token with uses is revoked by its last use, a denied use included"; `differential_test.go`: "child of a token on its last use", "orphan of a token on its last use", "renew-self on the last use" |
 | Tokens | Bound CIDRs: from the AppRole role, replaced by the secret ID's, inherited by children | Supported | `approle.go`: "CIDR bindings refuse other addresses", "a secret ID's CIDRs lie within the role's and replace them"; `tokens.go`: "a child token inherits its parent's bound CIDRs, entity and default policy" |
 | Tokens | Missing, unknown or expired token: 403 `permission denied` | Supported | `system.go`: "unknown routes"; `tokens.go`: "a token expires at the end of its TTL" |
 | Tokens | `Authorization: Bearer` instead of `X-Vault-Token` | Partial | No contract case |
