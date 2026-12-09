@@ -2,7 +2,9 @@ package baomem_test
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -237,5 +239,64 @@ func TestCloseTwice(t *testing.T) {
 		case <-timer.C:
 			t.Fatal("Close did not return")
 		}
+	}
+}
+
+// Close returns at once while a client holds a connection it never sent a
+// request on, and one kept idle after a request: http.Server.Shutdown alone
+// waits five seconds for the first, stalling every test that closes.
+func TestCloseDropsUnusedConnections(t *testing.T) {
+	t.Parallel()
+
+	bao, err := baomem.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	silent, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(bao.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := silent.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Error(err)
+		}
+	})
+
+	// The server accepts in order: once this request is answered, it holds
+	// the silent connection too.
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, bao.URL+"/v1/sys/health", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan error, 1)
+
+	go func() { closed <- bao.Close() }()
+
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-timer.C:
+		t.Fatal("Close waited for connections with no request in flight")
 	}
 }

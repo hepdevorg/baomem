@@ -582,6 +582,9 @@ func (c *core) lookupAccessor(r *request) (*reply, *apiError) {
 
 func (c *core) renewToken(r *request) (*reply, *apiError) {
 	target := r.token
+	if r.rest == "renew-self" && target.numUses < 0 {
+		return nil, userError("token not found")
+	}
 
 	if r.rest == "renew" {
 		id, failure := r.data.text("token")
