@@ -82,6 +82,9 @@ var errInvalidLogin = userError("invalid role or secret ID")
 
 func (a *approleEngine) route(r *request) *route {
 	parts := strings.Split(r.rest, "/")
+	if rt := approleGap(r, parts); rt != nil {
+		return rt
+	}
 
 	switch {
 	case r.rest == "login":

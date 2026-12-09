@@ -275,6 +275,10 @@ func sanitizePolicies(names []string, addDefault bool) []string {
 }
 
 func (c *core) tokenRoute(r *request) *route {
+	if rt := tokenGap(r); rt != nil {
+		return rt
+	}
+
 	switch r.rest {
 	case "create", "create-orphan":
 		return &route{handle: c.createToken}

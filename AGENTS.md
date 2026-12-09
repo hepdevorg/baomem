@@ -12,8 +12,10 @@ and owner decisions ([planning](https://github.com/hepdevorg/planning)) apply he
   `make test` passes. Never change an expectation to suit baomem.
 - Every case must be able to fail for a real bug: name the regression it catches, break baomem to
   see it fail, and record that mutation in the PR. No tests that only restate the code.
-- A behavior baomem does not implement answers `501` through `notImplemented`, and is listed under
-  "What it does not implement" in README.md. Never fake an answer.
+- A behavior baomem does not implement answers `501` through `notImplemented` (paths OpenBao serves
+  are listed in `unimplemented.go`), has a request in `TestUnimplementedAnswers501`, and a row in
+  README's capabilities table. A row is "Supported" only when a contract case covers it. Never fake
+  an answer.
 - Moving to a new OpenBao release: change `BAO_VERSION` and its digests in the Makefile and
   `version` in `core.go`, run `make contract`, and fix baomem where the contract shows a change.
 

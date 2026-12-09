@@ -48,6 +48,10 @@ func systemCases() []testCase {
 				fails(t, http.StatusBadRequest, "path is already in use at transit/")
 			e.admin.call(http.MethodPost, "sys/mounts/other", map[string]any{"type": "no-such-engine"}).
 				fails(t, http.StatusBadRequest, "plugin not found in the catalog: no-such-engine")
+			e.admin.call(http.MethodPost, "sys/mounts/other", map[string]any{"type": "cubbyhole"}).
+				fails(t, http.StatusBadRequest, `mount type of "cubbyhole" is not mountable`)
+			e.admin.call(http.MethodPost, "sys/auth/other", map[string]any{"type": "ldap"}).
+				fails(t, http.StatusBadRequest, "plugin not found in the catalog: ldap")
 			e.admin.call(http.MethodPost, "sys/mounts/second/transit", map[string]any{"type": "transit"}).
 				status(t, http.StatusNoContent)
 			e.admin.call(http.MethodPost, "second/transit/keys/k", map[string]any{}).ok(t)

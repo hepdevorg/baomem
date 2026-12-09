@@ -21,14 +21,17 @@ var defaultPolicyRules = defaultPolicyFile[strings.Index(defaultPolicyFile, "\n\
 // implement: enabling one is refused as not implemented rather than as an
 // unknown plugin.
 var (
-	unimplementedEngines = []string{
-		"kv", "kv-v2", "pki", "ssh", "totp", "database", "kubernetes", "rabbitmq", "cubbyhole", "identity",
-	}
-	unimplementedMethods = []string{"userpass", "jwt", "oidc", "kubernetes", "cert", "ldap", "radius"}
+	unimplementedEngines = []string{"kv", "kv-v2", "pki", "ssh", "totp", "database", "kubernetes", "rabbitmq"}
+	unimplementedMethods = []string{"userpass", "jwt", "oidc", "kubernetes", "cert"}
+	unmountable          = []string{"cubbyhole", "identity", "system"}
 	reservedMounts       = []string{"sys/", "auth/", "cubbyhole/", "identity/"}
 )
 
 func (c *core) sysRoute(r *request) *route {
+	if rt := sysGap(r); rt != nil {
+		return rt
+	}
+
 	switch {
 	case r.rest == "health":
 		return &route{unauthenticated: true, handle: c.health}
@@ -188,6 +191,8 @@ func (c *core) mountSecrets(r *request) (*reply, *apiError) {
 
 	switch {
 	case kind == "transit":
+	case slices.Contains(unmountable, kind):
+		return nil, userError("mount type of %q is not mountable", kind)
 	case slices.Contains(unimplementedEngines, kind):
 		return nil, notImplemented("the " + kind + " secrets engine")
 	default:

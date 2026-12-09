@@ -42,6 +42,10 @@ func unsupported(*request) (*reply, *apiError) { return nil, errUnsupportedPath 
 
 func (e *transitEngine) route(r *request) *route {
 	parts := strings.Split(r.rest, "/")
+	if rt := transitGap(r, parts); rt != nil {
+		return rt
+	}
+
 	name := ""
 
 	if len(parts) > 1 {
