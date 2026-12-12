@@ -49,8 +49,9 @@ server. The hepdevorg organization's AGENTS.md and owner decisions
 ## Merging
 
 - `make fast` before every push; `make help` lists the targets.
-- Merge evidence: CI (`.github/workflows/ci.yml`, `make gate` on Linux and macOS) green at the PR
-  head, plus a local `make gate` at that head, recorded in the PR with the mutation proof.
+- Merge evidence: CI formatting, lint, tests under `-race` and real OpenBao contracts green on
+  Linux and macOS at the PR head, plus a local `make gate` at that head, recorded in the PR with
+  the mutation proof.
 - Work in `../wt/baomem-<topic>` worktrees, open PRs as drafts, and merge with
   `gh pr merge <n> --squash --match-head-commit <sha>`.
 
